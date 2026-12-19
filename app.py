@@ -2098,7 +2098,7 @@ st.markdown(
 
 main_page = st.radio(
     "Основные разделы",
-    ["Мониторинг", "Симулятор", "Архив и обслуживание", "Документация"],
+    ["Мониторинг", "Симулятор", "3D-осмотр", "Архив и обслуживание", "Документация"],
     horizontal=True,
     key="main_page",
     label_visibility="collapsed",
@@ -2659,6 +2659,21 @@ if main_page == "Архив и обслуживание":
                 key="download_events_csv",
             )
 
+# =============================================================================
+# ВКЛАДКА «3D-ОСМОТР»
+# =============================================================================
+
+if main_page == "3D-осмотр":
+    selected_fac = st.selectbox(
+        "Контролируемый объект",
+        FACILITIES,
+        index=FACILITIES.index(st.session_state.facility),
+        key="pano_facility_select",
+    )
+    if selected_fac != st.session_state.facility:
+        st.session_state.facility = selected_fac
+        st.rerun()
+    render_panorama_page(st.session_state.facility)
 
 # =============================================================================
 # 13. ВКЛАДКА «ДОКУМЕНТАЦИЯ»
