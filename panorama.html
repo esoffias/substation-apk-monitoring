@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<script src="https://jsdelivr.net"></script>
+<link rel="stylesheet" href="https://jsdelivr.net"/>
+<style>
+  body { margin: 0; overflow: hidden; font-family: sans-serif; }
+  #panorama { width: 100vw; height: 100vh; }
+  #info-card {
+    display: none; position: fixed; top: 20px; right: 20px; width: 300px;
+    background: rgba(10, 15, 29, 0.95); color: #fff;
+    border: 1px solid #00F0FF; border-radius: 14px; padding: 18px;
+    box-shadow: 0 0 20px rgba(0, 240, 255, 0.25); z-index: 999;
+  }
+  #info-card h3 { margin: 0 0 10px 0; color: #00F0FF; font-size: 16px; }
+  #info-card p { margin: 0 0 14px 0; font-size: 13px; line-height: 1.5; }
+  .close-btn {
+    background: #00F0FF; color: #03050A; border: none; border-radius: 6px;
+    padding: 6px 12px; font-weight: bold; cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div id="panorama"></div>
+<div id="info-card">
+  <h3 id="card-title">Оборудование</h3>
+  <p id="card-text">Описание</p>
+  <button class="close-btn" onclick="document.getElementById('info-card').style.display='none'">Закрыть</button>
+</div>
+<script>
+function openCard(title, text) {
+  document.getElementById('card-title').innerText = title;
+  document.getElementById('card-text').innerHTML = text;
+  document.getElementById('info-card').style.display = 'block';
+}
+pannellum.viewer('panorama', {
+  "type": "equirectangular",
+  "panorama": "/app/static/pano1.jpg",
+  "autoLoad": true,
+  "hotSpotDebug": false,
+  "hotSpots": [
+    {
+      "pitch": -5, "yaw": -60, "type": "info", "text": "Силовой трансформатор ТМГ-1000",
+      "clickHandlerFunc": function() {
+        openCard("Силовой трансформатор ТМГ-1000", "<b>Температура масла:</b> {{TEMP}} °C<br><b>Ток нагрузки:</b> {{CURRENT}} А<br><b>Напряжение:</b> {{VOLTAGE}} В");
+      }
+    },
+    {
+      "pitch": -2, "yaw": 15, "type": "info", "text": "Вводно-распределительное устройство ВРУ-0,4 кВ",
+      "clickHandlerFunc": function() {
+        openCard("ВРУ-0,4 кВ (Секция 1)", "<b>Напряжение на шинах:</b> {{VOLTAGE}} В<br><b>Нагрузка линии АПК:</b> {{CURRENT}} А<br><b>Статус:</b> В работе");
+      }
+    },
+    {
+      "pitch": -8, "yaw": 110, "type": "info", "text": "Шкаф автоматического ввода резерва (АВР)",
+      "clickHandlerFunc": function() {
+        openCard("Шкаф АВР-100А", "<b>Основной ввод:</b> Активен<br><b>Резервный ввод:</b> Готов<br><b>Контроль фаз:</b> Норма");
+      }
+    }
+  ]
+});
+</script>
+</body>
+</html>
