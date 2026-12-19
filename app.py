@@ -103,7 +103,11 @@ st.set_page_config(
 # =============================================================================
 
 APP_TITLE = "МОНИТОРИНГ ПОДСТАНЦИЙ АПК"
-AUTHOR_FULL_NAME = "Софья Александровна Болтикова"
+AUTHOR_FULL_NAME = "Болтикова Софья Александровна · Комарова Виктория Валерьевна · Костюкевич Никита Сергеевич"
+HISTORY_START_DATE = date(2024, 9, 1)
+HISTORY_END_DATE = date(2026, 12, 20)
+CHART_START_DATE = date(2025, 9, 1)
+CHART_END_DATE = date(2026, 12, 1)
 FACILITIES = ["Ферма «Рассвет»", "Элеватор «Заря»", "Птицефабрика «Юг»"]
 DB_PATH = Path(__file__).resolve().with_name("substation_demo.db")
 
@@ -149,7 +153,7 @@ PARAMETERS: dict[str, dict[str, Any]] = {
         "symbol": "U",
         "unit": "В",
         "color": "#9B8CFF",
-        "range": [340, 420],
+        "range": [320, 440],
         "normal": (370, 390),
         "warning_low": (355, 370),
         "warning_high": (390, 405),
@@ -1200,7 +1204,7 @@ def timestamp_text(value: datetime | pd.Timestamp | date) -> str:
 
 
 def initialize_database() -> None:
-    """Создает локальную БД, заполняет год синтетических данных и архивирует старое."""
+    """Создает БД и один раз заполняет ее полной синтетической историей 01.09.2024–20.12.2026."""
     with db_session() as connection:
         connection.executescript(
             """
@@ -1259,90 +1263,139 @@ def initialize_database() -> None:
                 manufacturer_contact TEXT NOT NULL,
                 notes TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS app_metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
 
-        total_rows = connection.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0]
-        if total_rows == 0:
-            now_hour = pd.Timestamp.now().floor("h")
-            date_index = pd.date_range(end=now_hour, periods=365 * 24, freq="h")
-            seed_events: list[tuple[str, str, str, str, str, str]] = []
+        dataset_version = connection.execute(
+            "SELECT value FROM app_metadata WHERE key = ?",
+            ("historical_demo_dataset",),
+        ).fetchone()
+
+        if dataset_version is None or dataset_version[0] != "v2_2024_09_01_2026_12_20":
+            # Старые записи были коротким демонстрационным набором за год.
+            # Заменяем только синтетическую телеметрию, не затрагивая ремонты и оборудование.
+            connection.execute("DELETE FROM telemetry")
+            connection.execute("DELETE FROM telemetry_archive")
+
+            date_index = pd.date_range(
+                start=pd.Timestamp(HISTORY_START_DATE),
+                end=pd.Timestamp(HISTORY_END_DATE) + pd.Timedelta(hours=23),
+                freq="h",
+            )
+            hour_index = np.arange(len(date_index), dtype=float)
+            annual_wave = np.sin(2 * np.pi * date_index.dayofyear.to_numpy() / 365.25)
+            daily_wave = np.sin(2 * np.pi * date_index.hour.to_numpy() / 24.0)
+
+            # У каждого объекта свой профиль и отдельные даты учебных аварий.
+            incident_specs = {
+                FACILITIES[0]: [
+                    ("2025-11-18 10:00:00", "Перегрузка и перегрев", 35.0, -30.0, 38.0),
+                    ("2026-04-07 14:00:00", "Провал напряжения и снижение тока", -13.0, -55.0, 17.0),
+                    ("2026-09-15 09:00:00", "Перенапряжение и перегрев", 32.0, 45.0, 35.0),
+                ],
+                FACILITIES[1]: [
+                    ("2025-12-10 08:00:00", "Перегрузка и перегрев", 34.0, -28.0, 37.0),
+                    ("2026-05-22 13:00:00", "Провал напряжения и снижение тока", -13.0, -56.0, 16.0),
+                    ("2026-10-04 11:00:00", "Перенапряжение и перегрев", 33.0, 44.0, 36.0),
+                ],
+                FACILITIES[2]: [
+                    ("2025-10-09 12:00:00", "Перегрузка и перегрев", 36.0, -31.0, 38.0),
+                    ("2026-03-18 16:00:00", "Провал напряжения и снижение тока", -13.0, -54.0, 18.0),
+                    ("2026-08-27 07:00:00", "Перенапряжение и перегрев", 31.0, 46.0, 34.0),
+                ],
+            }
+            pulse = np.array([0.35, 0.55, 0.78, 0.95, 1.0, 0.82, 0.58, 0.32], dtype=float)
 
             for facility_index, facility in enumerate(FACILITIES):
-                rng = np.random.default_rng(20261125 + facility_index * 173)
-                phase = facility_index * 0.7
-                t = np.linspace(0, 4 * np.pi, len(date_index))
+                rng = np.random.default_rng(20261220 + facility_index * 911)
+                current = (
+                    14.5 + facility_index * 0.8
+                    + 1.5 * annual_wave + 1.0 * daily_wave
+                    + rng.normal(0.0, 1.45, len(date_index))
+                )
+                voltage = (
+                    380.0 - facility_index * 1.5
+                    + 3.8 * annual_wave + 1.8 * daily_wave
+                    + rng.normal(0.0, 3.0, len(date_index))
+                )
+                temperature = (
+                    58.0 + facility_index * 1.5
+                    + 4.0 * annual_wave + 1.7 * daily_wave
+                    + rng.normal(0.0, 2.1, len(date_index))
+                )
 
-                current = 15.0 + 1.25 * np.sin(t + phase) + rng.normal(0, 1.8, len(date_index))
-                voltage = 380.0 + rng.normal(0, 4.0, len(date_index)) + 1.2 * np.sin(t / 2 + phase)
-                temperature = 60.0 + 2.3 * np.sin(t + phase) + rng.normal(0, 2.4, len(date_index))
+                event_rows = []
+                for event_time, event_name, current_delta, voltage_delta, temperature_delta in incident_specs[facility]:
+                    event_index = date_index.get_indexer([pd.Timestamp(event_time)])[0]
+                    if event_index < 0:
+                        continue
+                    event_end = min(event_index + len(pulse), len(date_index))
+                    profile = pulse[: event_end - event_index]
+                    current[event_index:event_end] += current_delta * profile
+                    voltage[event_index:event_end] += voltage_delta * profile
+                    temperature[event_index:event_end] += temperature_delta * profile
 
-                # Условные диагностические эпизоды на историческом графике.
-                episode_specs = [
-                    (1150 + facility_index * 37, 5, 12.0, 8.0, -7.0),
-                    (3900 + facility_index * 29, 4, 17.0, 23.0, -12.0),
-                    (6900 - facility_index * 23, 6, 10.0, 14.0, -8.0),
-                ]
-                for start, length, current_add, temp_add, voltage_add in episode_specs:
-                    end = min(start + length, len(date_index))
-                    current[start:end] += current_add
-                    temperature[start:end] += temp_add
-                    voltage[start:end] += voltage_add
+                    parameters = "Ток / напряжение / температура"
+                    description = (
+                        f"Синтетический аварийный эпизод «{event_name}»: "
+                        "на графиках заданы резкие отклонения одного или нескольких параметров. "
+                        "Это учебные данные, не реальные аварийные измерения."
+                    )
+                    event_rows.append(
+                        (
+                            facility,
+                            pd.Timestamp(event_time).isoformat(timespec="seconds"),
+                            "Аварийный эпизод (симуляция)",
+                            "Критический",
+                            parameters,
+                            description,
+                        )
+                    )
 
+                current = np.clip(current, 0.0, None)
+                temperature = np.clip(temperature, 0.0, None)
                 rows = [
                     (
                         facility,
-                        timestamp.to_pydatetime().isoformat(timespec="seconds"),
-                        float(max(0, current_value)),
+                        timestamp.isoformat(timespec="seconds"),
+                        float(current_value),
                         float(voltage_value),
-                        float(max(0, temperature_value)),
+                        float(temperature_value),
                     )
                     for timestamp, current_value, voltage_value, temperature_value in zip(
                         date_index, current, voltage, temperature
                     )
                 ]
                 connection.executemany(
-                    """INSERT OR IGNORE INTO telemetry
+                    """INSERT INTO telemetry_archive
                        (facility, timestamp, current_a, voltage_v, temperature_c)
                        VALUES (?, ?, ?, ?, ?)""",
                     rows,
                 )
-
-                for offset, parameter, description in [
-                    (1150 + facility_index * 37, "Температура", "Учебный эпизод повышения температуры в исторических данных."),
-                    (3900 + facility_index * 29, "Ток", "Учебный эпизод отклонения тока нагрузки."),
-                    (6900 - facility_index * 23, "Напряжение", "Учебный эпизод отклонения напряжения сети."),
-                ]:
-                    event_time = date_index[min(offset, len(date_index) - 1)].to_pydatetime()
-                    seed_events.append(
-                        (
-                            facility,
-                            event_time.isoformat(timespec="seconds"),
-                            "Историческое отклонение (симуляция)",
-                            "Предупреждение",
-                            parameter,
-                            description,
+                for event_row in event_rows:
+                    exists = connection.execute(
+                        """SELECT 1 FROM events
+                           WHERE facility = ? AND timestamp = ? AND event_type = ?
+                           LIMIT 1""",
+                        (event_row[0], event_row[1], event_row[2]),
+                    ).fetchone()
+                    if exists is None:
+                        connection.execute(
+                            """INSERT INTO events
+                               (facility, timestamp, event_type, severity, parameter, description)
+                               VALUES (?, ?, ?, ?, ?, ?)""",
+                            event_row,
                         )
-                    )
 
-            connection.executemany(
-                """INSERT INTO events
-                   (facility, timestamp, event_type, severity, parameter, description)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                seed_events,
+            connection.execute(
+                "INSERT OR REPLACE INTO app_metadata (key, value) VALUES (?, ?)",
+                ("historical_demo_dataset", "v2_2024_09_01_2026_12_20"),
             )
-
-        # В оперативной таблице остаются последние 365 дней. Более старые записи
-        # автоматически переносятся в долговременный архив, а не удаляются.
-        cutoff = timestamp_text(datetime.now() - timedelta(days=365))
-        connection.execute(
-            """INSERT OR IGNORE INTO telemetry_archive
-               (facility, timestamp, current_a, voltage_v, temperature_c)
-               SELECT facility, timestamp, current_a, voltage_v, temperature_c
-               FROM telemetry WHERE timestamp < ?""",
-            (cutoff,),
-        )
-        connection.execute("DELETE FROM telemetry WHERE timestamp < ?", (cutoff,))
 
 
 def add_event(
@@ -1390,7 +1443,12 @@ def read_telemetry(
         source = """(
             SELECT facility, timestamp, current_a, voltage_v, temperature_c FROM telemetry
             UNION ALL
-            SELECT facility, timestamp, current_a, voltage_v, temperature_c FROM telemetry_archive
+            SELECT a.facility, a.timestamp, a.current_a, a.voltage_v, a.temperature_c
+            FROM telemetry_archive AS a
+            WHERE NOT EXISTS (
+                SELECT 1 FROM telemetry AS t
+                WHERE t.facility = a.facility AND t.timestamp = a.timestamp
+            )
         )"""
     query = f"""SELECT timestamp, current_a, voltage_v, temperature_c
                 FROM {source}
@@ -1535,7 +1593,7 @@ def initialize_session_state() -> None:
         "monitor_seed": 20261125,
         "expanded_parameter": None,
         "detail_parameter_choice": "Ток",
-        "detail_period_mode": "Неделя",
+        "detail_period_mode": "Весь период",
         "main_page": "Мониторинг",
         "archive_section": "История измерений",
         "ignore_next_chart_selection": None,
@@ -1611,7 +1669,7 @@ def is_parameter_anomaly(data: pd.Series, parameter: str) -> pd.Series:
     if parameter == "Ток":
         return (values > CURRENT_CRITICAL_A) | (values < 5)
     if parameter == "Напряжение":
-        return (values < VOLTAGE_LOW_V) | (values > VOLTAGE_HIGH_V)
+        return (values < 355) | (values > 405)
     return values >= TEMPERATURE_CRITICAL_C
 
 
@@ -1657,7 +1715,7 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         go.Scatter(
             x=data["Время"],
             y=data[parameter],
-            mode="lines+markers",
+            mode="lines",
             name=f"{parameter}, {meta['unit']}",
             line={"color": meta["color"], "width": 2.7},
             marker={"size": 6, "color": meta["color"], "opacity": 0.82, "line": {"width": 0.6, "color": "#F8FAFC"}},
@@ -1665,6 +1723,24 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
             + f"{parameter}: %{{y:.2f}} {meta['unit']}<extra></extra>",
         )
     )
+    if data.empty:
+        fig.update_layout(title=f"{meta['description']} · нет данных")
+        return fig
+
+    anomaly_mask = is_parameter_anomaly(data, parameter)
+    anomaly_data = data.loc[anomaly_mask]
+    if not anomaly_data.empty:
+        fig.add_trace(
+            go.Scatter(
+                x=anomaly_data["Время"],
+                y=anomaly_data[parameter],
+                mode="markers",
+                name="Критические отклонения",
+                marker={"color": "#FF8C00", "size": 7, "symbol": "diamond", "line": {"color": "#FFF1D6", "width": 1}},
+                hovertemplate="Отклонение<br>%{x|%d.%m.%Y %H:%M}<br>%{y:.2f} " + meta["unit"] + "<extra></extra>",
+            )
+        )
+
     average = float(data[parameter].mean())
     fig.add_hline(
         y=average,
@@ -1688,12 +1764,19 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         showlegend=False,
     )
     fig.update_xaxes(
-        title="Дата и время",
-        tickformat="%H:%M\n%d.%m",
+        title="Дата и время · ползунок снизу перемещает окно просмотра",
+        tickformat="%d.%m.%Y",
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         linecolor="rgba(148,163,184,0.28)",
         tickfont={"color": "#A5B4FC", "size": 9},
+        rangeslider={
+            "visible": True,
+            "bgcolor": "rgba(79,70,229,0.19)",
+            "bordercolor": "#00BFFF",
+            "borderwidth": 1,
+            "thickness": 0.13,
+        },
     )
     fig.update_yaxes(
         title=f"{parameter}, {meta['unit']}",
@@ -1914,7 +1997,7 @@ def show_menu_dialog() -> None:
     )
 
 
-@st.dialog("Об авторе", width=540)
+@st.dialog("О команде проекта", width=540)
 def show_author_dialog() -> None:
     st.html(
         textwrap.dedent(f"""
@@ -1931,11 +2014,11 @@ def show_author_dialog() -> None:
             <p class="author-note">Платформа предназначена для демонстрации возможностей мониторинга и анализа данных. Показания и аварийные сценарии являются программной симуляцией; сайт не подключён к промышленным датчикам и не управляет реальной электроустановкой.</p>
 
             <h3>Благодарность</h3>
-            <p>Благодарю за интерес к проекту и внимание к моей работе. Надеюсь, платформа поможет наглядно представить, как цифровые технологии и анализ данных могут способствовать повышению надёжности электроснабжения объектов агропромышленного комплекса.</p>
+            <p>Благодарим за интерес к проекту и внимание к нашей работе. Надеемся, платформа поможет наглядно представить, как цифровые технологии и анализ данных могут способствовать повышению надёжности электроснабжения объектов агропромышленного комплекса.</p>
 
             <div class="author-footer">
-                <span>АВТОР ПРОЕКТА</span>
-                <strong>Болтикова Софья Александровна</strong>
+                <span>КОМАНДА ПРОЕКТА</span>
+                <strong>{html.escape(AUTHOR_FULL_NAME)}</strong>
                 <small><a href="https://github.com/esoffias" target="_blank" rel="noopener noreferrer">GitHub · github.com/esoffias</a></small>
             </div>
         </div>
@@ -2183,7 +2266,14 @@ if main_page == "Мониторинг":
     metric_cols[2].metric("Температура", f"{latest['Температура']:.1f} °C", "перегрев" if latest["Температура"] >= TEMPERATURE_CRITICAL_C else "текущее значение", delta_color="off")
     metric_cols[3].metric("AI Core", "АНОМАЛИЯ" if ai_class == "аномалия" or st.session_state.emergency else "НОРМА", f"оценка {ai_score:.3f}", delta_color="off")
 
-    st.markdown('<div class="section-heading" style="margin-top:1.35rem;">Графики электротехнических параметров</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading" style="margin-top:1.35rem;">Исторические графики электротехнических параметров</div>', unsafe_allow_html=True)
+    st.caption("Синтетическая история для выбранной подстанции: 01.09.2025–01.12.2026. Перемещайте ползунок под каждым графиком, чтобы просматривать разные даты. Оранжевые маркеры показывают критические отклонения.")
+    overview_history = read_telemetry(
+        st.session_state.facility,
+        datetime.combine(CHART_START_DATE, datetime.min.time()),
+        datetime.combine(CHART_END_DATE, datetime.max.time().replace(microsecond=0)),
+        include_long_archive=True,
+    )
     expanded_parameter = st.session_state.expanded_parameter
 
     if expanded_parameter is None:
@@ -2191,7 +2281,7 @@ if main_page == "Мониторинг":
         for column, parameter in zip(chart_cols, PARAMETERS.keys()):
             with column:
                 chart_event = st.plotly_chart(
-                    make_overview_chart(monitoring_data, parameter),
+                    make_overview_chart(overview_history, parameter),
                     width="stretch",
                     config={"displayModeBar": False, "scrollZoom": True},
                     key=f"overview_chart_{parameter}_{st.session_state.chart_reset_token}",
@@ -2237,16 +2327,17 @@ if main_page == "Мониторинг":
         with detail_controls[1]:
             period_mode = st.radio(
                 "Шаг просмотра",
-                ["День", "Неделя", "Месяц"],
+                ["День", "Неделя", "Месяц", "Весь период"],
                 horizontal=True,
                 key="detail_period_mode",
             )
         with detail_controls[2]:
             cursor_date = st.slider(
-                "Перемещение по истории (последние 365 дней)",
-                min_value=date.today() - timedelta(days=364),
-                max_value=date.today(),
-                value=date.today(),
+                "Перемещение по истории (01.09.2024–20.12.2026)",
+                min_value=HISTORY_START_DATE,
+                max_value=HISTORY_END_DATE,
+                value=HISTORY_END_DATE,
+                disabled=period_mode == "Весь период",
                 step=timedelta(days=1),
                 format="DD.MM.YYYY",
                 key="detail_history_cursor",
@@ -2258,21 +2349,25 @@ if main_page == "Мониторинг":
                 st.session_state.expanded_parameter = None
                 st.rerun()
 
-        period_days = {"День": 1, "Неделя": 7, "Месяц": 30}[period_mode]
-        period_end = datetime.combine(cursor_date, datetime.max.time().replace(microsecond=0))
-        period_start = datetime.combine(cursor_date - timedelta(days=period_days - 1), datetime.min.time())
-        year_limit = datetime.combine(date.today() - timedelta(days=364), datetime.min.time())
-        if period_start < year_limit:
-            period_start = year_limit
+        if period_mode == "Весь период":
+            period_start = datetime.combine(HISTORY_START_DATE, datetime.min.time())
+            period_end = datetime.combine(HISTORY_END_DATE, datetime.max.time().replace(microsecond=0))
+        else:
+            period_days = {"День": 1, "Неделя": 7, "Месяц": 30}[period_mode]
+            period_end = datetime.combine(cursor_date, datetime.max.time().replace(microsecond=0))
+            period_start = datetime.combine(cursor_date - timedelta(days=period_days - 1), datetime.min.time())
+            history_limit = datetime.combine(HISTORY_START_DATE, datetime.min.time())
+            if period_start < history_limit:
+                period_start = history_limit
         detail_data = read_telemetry(
             st.session_state.facility,
             period_start,
             period_end,
-            include_long_archive=False,
+            include_long_archive=True,
         )
         meta = PARAMETERS[selected_detail]
         st.markdown(
-            f'<div class="glass-card"><span class="parameter-chip">{meta["symbol"]}</span><strong style="color:#F8FAFC;">{html.escape(selected_detail)} · {meta["unit"]}</strong><p style="margin-top:0.6rem;">Период: {period_start:%d.%m.%Y %H:%M} — {period_end:%d.%m.%Y %H:%M}. Для просмотра данных старше года используйте архив измерений.</p></div>',
+            f'<div class="glass-card"><span class="parameter-chip">{meta["symbol"]}</span><strong style="color:#F8FAFC;">{html.escape(selected_detail)} · {meta["unit"]}</strong><p style="margin-top:0.6rem;">Период: {period_start:%d.%m.%Y %H:%M} — {period_end:%d.%m.%Y %H:%M}. Доступная синтетическая история: 01.09.2024–20.12.2026.</p></div>',
             unsafe_allow_html=True,
         )
         detail_figure = make_history_chart(detail_data, selected_detail, f"{period_mode.lower()} · подробный просмотр")
@@ -2431,6 +2526,7 @@ if main_page == "Симулятор":
         score = float(model.decision_function(sample)[0])
         critical = (
             simulator_current > CURRENT_CRITICAL_A
+            or simulator_current < 5
             or simulator_temperature >= TEMPERATURE_CRITICAL_C
             or simulator_voltage < 355
             or simulator_voltage > 405
@@ -2441,6 +2537,18 @@ if main_page == "Симулятор":
             or simulator_voltage < VOLTAGE_LOW_V
             or simulator_voltage > VOLTAGE_HIGH_V
         )
+        critical_reasons = []
+        if simulator_current > CURRENT_CRITICAL_A:
+            critical_reasons.append(f"Ток {simulator_current} А выше критического порога {CURRENT_CRITICAL_A:.0f} А")
+        if simulator_current < 5:
+            critical_reasons.append(f"Ток {simulator_current} А ниже демонстрационного минимума 5 А")
+        if simulator_temperature >= TEMPERATURE_CRITICAL_C:
+            critical_reasons.append(f"Температура {simulator_temperature} °C выше критического порога {TEMPERATURE_CRITICAL_C:.0f} °C")
+        if simulator_voltage < 355:
+            critical_reasons.append(f"Напряжение {simulator_voltage} В ниже критического порога 355 В")
+        if simulator_voltage > 405:
+            critical_reasons.append(f"Напряжение {simulator_voltage} В выше критического порога 405 В")
+
         st.session_state.simulator_result = {
             "critical": critical,
             "warning": warning,
@@ -2449,15 +2557,18 @@ if main_page == "Симулятор":
             "current": simulator_current,
             "voltage": simulator_voltage,
             "temperature": simulator_temperature,
+            "critical_reasons": critical_reasons,
         }
 
     if st.session_state.simulator_result is not None:
         result = st.session_state.simulator_result
         if result["critical"]:
             st.markdown(
-                "<div class='emergency-alert'><strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ</strong><p>Один или несколько параметров вышли за демонстрационные критические пороги.</p></div>",
+                "<div class='emergency-alert'><strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ</strong><p>Причины срабатывания:</p></div>",
                 unsafe_allow_html=True,
             )
+            for reason in result.get("critical_reasons", []):
+                st.markdown(f"- **{html.escape(reason)}**")
         elif result["warning"] or result["prediction"] == -1:
             st.warning("Обнаружено отклонение от условного рабочего профиля. Рекомендуется проверить исходные данные и состояние оборудования.")
         else:
@@ -2489,7 +2600,7 @@ if main_page == "Симулятор":
 
 if main_page == "Архив и обслуживание":
     st.markdown('<div class="section-heading">Архив измерений и техническая история</div>', unsafe_allow_html=True)
-    st.caption("Оперативный график мониторинга ограничен последними 365 днями. Более старые данные, когда они накопятся, переносятся в отдельную архивную таблицу и доступны здесь.")
+    st.caption("Полная демонстрационная история измерений для каждой подстанции: 01.09.2024–20.12.2026. Все значения синтетические; фильтруйте историю по объекту, параметру и датам.")
 
     archive_section = st.radio(
         "Разделы архива",
@@ -2508,17 +2619,17 @@ if main_page == "Архив и обслуживание":
         with filters[2]:
             archive_start = st.date_input(
                 "Дата начала",
-                value=date.today() - timedelta(days=30),
-                min_value=date.today() - timedelta(days=365 * 5),
-                max_value=date.today(),
+                value=date(2026, 11, 20),
+                min_value=HISTORY_START_DATE,
+                max_value=HISTORY_END_DATE,
                 key="archive_start_date",
             )
         with filters[3]:
             archive_end = st.date_input(
                 "Дата окончания",
-                value=date.today(),
-                min_value=date.today() - timedelta(days=365 * 5),
-                max_value=date.today(),
+                value=HISTORY_END_DATE,
+                min_value=HISTORY_START_DATE,
+                max_value=HISTORY_END_DATE,
                 key="archive_end_date",
             )
 
@@ -2534,7 +2645,7 @@ if main_page == "Архив и обслуживание":
             )
 
         if archive_data.empty:
-            st.info("За выбранный период записи не найдены. Для демонстрации доступны синтетические данные примерно за последний год.")
+            st.info("За выбранный период записи не найдены. Доступный диапазон синтетической истории: 01.09.2024–20.12.2026.")
         else:
             archive_fig = make_history_chart(
                 archive_data,
@@ -2722,7 +2833,7 @@ if main_page == "Документация":
         """
         <div class="glass-card">
             <p>В интерфейсе представлены демонстрационные измерения тока, напряжения и температуры; графики с ориентировочными диапазонами и средними значениями; проверка аномалий с помощью IsolationForest; аварийный сценарий; архив измерений; журнал событий; реестр оборудования и история ремонтных работ.</p>
-            <p>Историческая телеметрия хранится в локальной базе SQLite. Оперативный раздел использует данные за последние 365 дней, а устаревающие точки переносятся в долговременную архивную таблицу. Сведения о ремонтах и оборудовании сохраняются локально между перезапусками приложения.</p>
+            <p>Историческая телеметрия хранится в локальной базе SQLite. Для каждой из трёх подстанций сформирован синтетический почасовой ряд с 01.09.2024 по 20.12.2026. На графиках мониторинга доступен период 01.09.2025–01.12.2026; в подробной истории и архиве — полный диапазон. Сведения о ремонтах и оборудовании хранятся отдельно.</p>
             <p>Подключение реальных датчиков IoT, промышленного брокера сообщений, защищенной авторизации, устройств релейной защиты и исполнительных механизмов потребует самостоятельной разработки, интеграции и испытаний.</p>
         </div>
         """,
