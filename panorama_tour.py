@@ -1,0 +1,34 @@
+import base64
+import sqlite3
+from pathlib import Path
+import streamlit as st
+import streamlit.components.v1 as components
+
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = BASE_DIR / "substation_demo.db"
+HTML_PATH = BASE_DIR / "panorama.html"
+IMG_PATH = BASE_DIR / "pano1.jpg"
+
+def render_panorama_page(facility: str = "Ферма «Рассвет»"):
+    st.markdown('<div class="section-heading">3D-осмотр подстанции</div>', unsafe_allow_html=True)
+    current_a, voltage_v, temp_c = 14.5, 381.0, 58.2
+    if DB_PATH.exists():
+        conn = sqlite3.connect(DB_PATH)
+        row = conn.execute("SELECT current_a, voltage_v, temperature_c FROM telemetry WHERE facility = ? ORDER BY id DESC LIMIT 1", (facility,)).fetchone()
+        conn.close()
+        if row:
+            current_a, voltage_v, temp_c = row
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Ток нагрузки", f"{current_a:.1f} А")
+    c2.metric("Напряжение", f"{voltage_v:.1f} В")
+    c3.metric("Температура", f"{temp_c:.1f} °C")
+
+    if HTML_PATH.exists() and IMG_PATH.exists():
+        img_b64 = base64.b64encode(IMG_PATH.read_bytes()).decode("utf-8")
+        html_code = HTML_PATH.read_text(encoding="utf-8")
+        html_code = html_code.replace("/app/static/pano1.jpg", f"data:image/jpeg;base64,{img_b64}")
+        html_code = html_code.replace("{{TEMP}}", f"{temp_c:.1f}").replace("{{CURRENT}}", f"{current_a:.1f}").replace("{{VOLTAGE}}", f"{voltage_v:.1f}")
+        components.html(html_code, height=620)
+    else:
+        st.warning("Положи файлы panorama.html и pano1.jpg в одну папку с app.py.")
