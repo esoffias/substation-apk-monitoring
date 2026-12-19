@@ -14,6 +14,8 @@ import plotly.graph_objects as go
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from sklearn.ensemble import IsolationForest
+from panorama_tour import render_panorama_page
+
 
 
 # =============================================================================
