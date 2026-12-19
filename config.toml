@@ -11,3 +11,5 @@ redBackgroundColor = "#3A2108"
 orangeColor = "#FFB454"
 orangeBackgroundColor = "#3A260B"
 violetColor = "#8B5CF6"
+[server]
+enableStaticServing = true
