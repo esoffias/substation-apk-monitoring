@@ -769,6 +769,32 @@ st.markdown(
         font-size: 0.98rem;
     }
     .author-dialog-panel .author-footer small { color: #64748B; }
+    .author-dialog-panel .team-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.48rem;
+        margin-top: 0.65rem;
+    }
+    .author-dialog-panel .team-member {
+        display: flex;
+        align-items: center;
+        gap: 0.62rem;
+        line-height: 1.45;
+    }
+    .author-dialog-panel .team-member strong {
+        color: #172554;
+        font-family: 'Space Grotesk', sans-serif;
+        font-size: 0.91rem;
+        font-weight: 600;
+    }
+    .author-dialog-panel .team-dot {
+        flex: 0 0 0.48rem;
+        width: 0.48rem;
+        height: 0.48rem;
+        border-radius: 50%;
+        background: #8B5CF6;
+        box-shadow: 0 0 6px #8B5CF6, 0 0 13px rgba(139, 92, 246, 0.85);
+    }
 
     .emergency-alert {
         border: 1px solid rgba(255, 65, 95, 0.96);
@@ -1764,19 +1790,12 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         showlegend=False,
     )
     fig.update_xaxes(
-        title="Дата и время · ползунок снизу перемещает окно просмотра",
+        title="Дата и время",
         tickformat="%d.%m.%Y",
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         linecolor="rgba(148,163,184,0.28)",
         tickfont={"color": "#A5B4FC", "size": 9},
-        rangeslider={
-            "visible": True,
-            "bgcolor": "rgba(79,70,229,0.19)",
-            "bordercolor": "#00BFFF",
-            "borderwidth": 1,
-            "thickness": 0.13,
-        },
     )
     fig.update_yaxes(
         title=f"{parameter}, {meta['unit']}",
@@ -1862,13 +1881,6 @@ def make_history_chart(data: pd.DataFrame, parameter: str, title_suffix: str = "
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         tickformat="%d.%m.%Y<br>%H:%M",
-        rangeslider={
-            "visible": True,
-            "bgcolor": "rgba(79,70,229,0.19)",
-            "bordercolor": "#00BFFF",
-            "borderwidth": 1,
-            "thickness": 0.12,
-        },
     )
     fig.update_yaxes(
         title=f"{parameter}, {meta['unit']}",
@@ -2018,8 +2030,11 @@ def show_author_dialog() -> None:
 
             <div class="author-footer">
                 <span>КОМАНДА ПРОЕКТА</span>
-                <strong>{html.escape(AUTHOR_FULL_NAME)}</strong>
-                <small><a href="https://github.com/esoffias" target="_blank" rel="noopener noreferrer">GitHub · github.com/esoffias</a></small>
+                <div class="team-list">
+                    <div class="team-member"><span class="team-dot"></span><strong>Болтикова Софья Александровна</strong></div>
+                    <div class="team-member"><span class="team-dot"></span><strong>Комарова Виктория Валерьевна</strong></div>
+                    <div class="team-member"><span class="team-dot"></span><strong>Костюкевич Никита Сергеевич</strong></div>
+                </div>
             </div>
         </div>
         """).strip(),
@@ -2847,6 +2862,15 @@ if main_page == "Документация":
 
 st.markdown("---")
 st.markdown(
-    f'<div style="text-align:center;color:#64748B;font-size:0.72rem;letter-spacing:0.12em;">ПОДСТАНЦИЯ АПК · DEMO BUILD · {html.escape(AUTHOR_FULL_NAME)}</div>',
+    """
+    <div style="text-align:center;color:#64748B;font-size:0.72rem;letter-spacing:0.12em;">
+        <div>ПОДСТАНЦИЯ АПК · DEMO BUILD</div>
+        <div style="display:flex;flex-direction:column;align-items:center;gap:0.22rem;margin-top:0.45rem;letter-spacing:0.03em;">
+            <span>Болтикова Софья Александровна</span>
+            <span>Комарова Виктория Валерьевна</span>
+            <span>Костюкевич Никита Сергеевич</span>
+        </div>
+    </div>
+    """,
     unsafe_allow_html=True,
 )
