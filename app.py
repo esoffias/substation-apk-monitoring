@@ -769,32 +769,6 @@ st.markdown(
         font-size: 0.98rem;
     }
     .author-dialog-panel .author-footer small { color: #64748B; }
-    .author-dialog-panel .team-list {
-        display: flex;
-        flex-direction: column;
-        gap: 0.48rem;
-        margin-top: 0.65rem;
-    }
-    .author-dialog-panel .team-member {
-        display: flex;
-        align-items: center;
-        gap: 0.62rem;
-        line-height: 1.45;
-    }
-    .author-dialog-panel .team-member strong {
-        color: #172554;
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 0.91rem;
-        font-weight: 600;
-    }
-    .author-dialog-panel .team-dot {
-        flex: 0 0 0.48rem;
-        width: 0.48rem;
-        height: 0.48rem;
-        border-radius: 50%;
-        background: #8B5CF6;
-        box-shadow: 0 0 6px #8B5CF6, 0 0 13px rgba(139, 92, 246, 0.85);
-    }
 
     .emergency-alert {
         border: 1px solid rgba(255, 65, 95, 0.96);
@@ -1084,6 +1058,61 @@ st.markdown(
     .author-dialog-panel .author-footer a:hover {
         color: #0891B2 !important;
         text-decoration: underline !important;
+    }
+    .author-dialog-panel .team-list {
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: flex-start !important;
+        gap: .42rem !important;
+        margin-top: .42rem !important;
+        letter-spacing: 0 !important;
+    }
+    .author-dialog-panel .team-member {
+        display: flex !important;
+        align-items: center !important;
+        gap: .58rem !important;
+        color: #14285B !important;
+        font-family: 'DM Sans', sans-serif !important;
+        font-size: .82rem !important;
+        font-weight: 600 !important;
+        line-height: 1.35 !important;
+        letter-spacing: 0 !important;
+    }
+    .author-dialog-panel .team-member > span:last-child {
+        font-size: .82rem !important;
+        font-weight: 600 !important;
+        line-height: 1.35 !important;
+    }
+    .author-dialog-panel .team-dot {
+        display: inline-block !important;
+        flex: 0 0 7px !important;
+        width: 7px !important;
+        height: 7px !important;
+        border-radius: 50% !important;
+        background: #8B5CF6 !important;
+        box-shadow: 0 0 5px #8B5CF6, 0 0 11px rgba(139,92,246,.85) !important;
+    }
+    .site-footer {
+        text-align: center;
+        color: #64748B;
+        font-size: .72rem;
+        letter-spacing: .12em;
+    }
+    .site-footer-title { margin-bottom: .48rem; }
+    .site-footer-team {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        column-gap: .62rem;
+        row-gap: .25rem;
+        font-size: .76rem;
+        letter-spacing: .02em;
+    }
+    .site-footer-dot {
+        color: #A78BFA;
+        font-size: .58rem;
+        text-shadow: 0 0 6px #8B5CF6, 0 0 10px rgba(139,92,246,.8);
     }
 
     /* Документация и правила используют единый тёмный индиго-фиолетовый стиль. */
@@ -1790,7 +1819,7 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         showlegend=False,
     )
     fig.update_xaxes(
-        title="Дата и время",
+        title="Дата и время измерения",
         tickformat="%d.%m.%Y",
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
@@ -2031,9 +2060,9 @@ def show_author_dialog() -> None:
             <div class="author-footer">
                 <span>КОМАНДА ПРОЕКТА</span>
                 <div class="team-list">
-                    <div class="team-member"><span class="team-dot"></span><strong>Болтикова Софья Александровна</strong></div>
-                    <div class="team-member"><span class="team-dot"></span><strong>Комарова Виктория Валерьевна</strong></div>
-                    <div class="team-member"><span class="team-dot"></span><strong>Костюкевич Никита Сергеевич</strong></div>
+                    <div class="team-member"><span class="team-dot"></span><span>Болтикова Софья Александровна</span></div>
+                    <div class="team-member"><span class="team-dot"></span><span>Комарова Виктория Валерьевна</span></div>
+                    <div class="team-member"><span class="team-dot"></span><span>Костюкевич Никита Сергеевич</span></div>
                 </div>
             </div>
         </div>
@@ -2863,11 +2892,13 @@ if main_page == "Документация":
 st.markdown("---")
 st.markdown(
     """
-    <div style="text-align:center;color:#64748B;font-size:0.72rem;letter-spacing:0.12em;">
-        <div>ПОДСТАНЦИЯ АПК · DEMO BUILD</div>
-        <div style="display:flex;flex-direction:column;align-items:center;gap:0.22rem;margin-top:0.45rem;letter-spacing:0.03em;">
+    <div class="site-footer">
+        <div class="site-footer-title">ПОДСТАНЦИЯ АПК · DEMO BUILD</div>
+        <div class="site-footer-team">
             <span>Болтикова Софья Александровна</span>
+            <span class="site-footer-dot">●</span>
             <span>Комарова Виктория Валерьевна</span>
+            <span class="site-footer-dot">●</span>
             <span>Костюкевич Никита Сергеевич</span>
         </div>
     </div>
