@@ -24,6 +24,117 @@ from config import (
 
 
 # =============================================================================
+# ФИЗИЧЕСКАЯ МОДЕЛЬ ПОДСТАНЦИИ (ДЕМО-КАЛИБРОВКА)
+# =============================================================================
+
+LINE_NO_LOAD_VOLTAGE_V = 386.0     # Напряжение холостого хода, В
+LINE_IMPEDANCE_OHM = 0.4           # Эквивалентное сопротивление линии, Ом
+BASE_THERMAL_TEMP_C = 46.0         # Базовая температура (среда + потери ХХ), °C
+JOULE_HEATING_COEFF = 0.062        # Коэффициент нагрева Джоуля–Ленца, °C/А²
+THERMAL_INERTIA_ALPHA = 0.45       # Скорость теплового отклика (0..1)
+TELEMETRY_MODEL_VERSION = "physics_v2"
+
+ML_FEATURE_COLUMNS = [
+    "Ток",
+    "Напряжение",
+    "Температура",
+    "Мощность_кВА",
+    "Невязка_T",
+    "Лямбда_I",
+    "Лямбда_T",
+]
+
+
+def expected_voltage_v(current_a: float | pd.Series | np.ndarray) -> float | pd.Series | np.ndarray:
+    """Ожидаемое напряжение сети по закону Ома: U = U_xx - I * R."""
+    return LINE_NO_LOAD_VOLTAGE_V - current_a * LINE_IMPEDANCE_OHM
+
+
+def expected_temperature_c(current_a: float | pd.Series | np.ndarray) -> float | pd.Series | np.ndarray:
+    """Установившаяся температура по закону Джоуля–Ленца: T = T_баз + k * I^2."""
+    return BASE_THERMAL_TEMP_C + JOULE_HEATING_COEFF * (current_a ** 2)
+
+
+def apparent_power_kva(
+    current_a: float | pd.Series | np.ndarray,
+    voltage_v: float | pd.Series | np.ndarray,
+) -> float | pd.Series | np.ndarray:
+    """Полная трёхфазная мощность, кВА: S = sqrt(3) * U * I / 1000."""
+    return np.sqrt(3.0) * voltage_v * current_a / 1000.0
+
+
+def build_ml_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Строит матрицу физических и динамических (lambda) признаков для ИИ."""
+    work = df[["Ток", "Напряжение", "Температура"]].astype(float).copy()
+
+    prev_i_ewm = work["Ток"].ewm(alpha=0.35, adjust=False).mean().shift(1).fillna(work["Ток"])
+    prev_t_ewm = work["Температура"].ewm(alpha=0.35, adjust=False).mean().shift(1).fillna(work["Температура"])
+
+    features = pd.DataFrame(index=work.index)
+    features["Ток"] = work["Ток"]
+    features["Напряжение"] = work["Напряжение"]
+    features["Температура"] = work["Температура"]
+    features["Мощность_кВА"] = apparent_power_kva(work["Ток"], work["Напряжение"])
+    features["Невязка_T"] = work["Температура"] - expected_temperature_c(work["Ток"])
+    features["Лямбда_I"] = work["Ток"] - prev_i_ewm
+    features["Лямбда_T"] = work["Температура"] - prev_t_ewm
+    return features[ML_FEATURE_COLUMNS]
+
+
+def compute_latest_physics(df: pd.DataFrame) -> dict[str, float]:
+    """Возвращает физические показатели и оценки лямбд для последней точки ряда."""
+    features = build_ml_features(df)
+    last_row = features.iloc[-1]
+    i_val = float(last_row["Ток"])
+    u_val = float(last_row["Напряжение"])
+    t_val = float(last_row["Температура"])
+    t_exp = float(expected_temperature_c(i_val))
+    u_exp = float(expected_voltage_v(i_val))
+    return {
+        "power_kva": float(last_row["Мощность_кВА"]),
+        "t_expected": t_exp,
+        "u_expected": u_exp,
+        "thermal_residual": t_val - t_exp,
+        "voltage_residual": u_val - u_exp,
+        "lambda_i": float(last_row["Лямбда_I"]),
+        "lambda_t": float(last_row["Лямбда_T"]),
+    }
+
+
+def _generate_physical_series(
+    length: int,
+    rng: np.random.Generator,
+    phase: float,
+    step_hours: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Генерирует согласованные по физике ряды I, U, T."""
+    hours = np.arange(length, dtype=float) * step_hours
+    daily_wave = 2.4 * np.sin(2.0 * np.pi * hours / 24.0 - np.pi / 2.0 + phase)
+
+    current = np.empty(length, dtype=float)
+    current[0] = 15.0 + daily_wave[0] + rng.normal(0.0, 0.8)
+    for k in range(1, length):
+        target_i = 15.0 + daily_wave[k]
+        current[k] = current[k - 1] + 0.45 * (target_i - current[k - 1]) + rng.normal(0.0, 0.9)
+    current = np.clip(current, 4.0, None)
+
+    voltage = expected_voltage_v(current) + rng.normal(0.0, 2.2, size=length)
+
+    ambient = 22.0 + 3.5 * np.sin(2.0 * np.pi * (hours - 9.0) / 24.0)
+    temperature = np.empty(length, dtype=float)
+    temperature[0] = ambient[0] + 24.0 + JOULE_HEATING_COEFF * (current[0] ** 2)
+    for k in range(1, length):
+        t_eq = ambient[k] + 24.0 + JOULE_HEATING_COEFF * (current[k] ** 2)
+        temperature[k] = (
+            temperature[k - 1]
+            + THERMAL_INERTIA_ALPHA * (t_eq - temperature[k - 1])
+            + rng.normal(0.0, 0.8)
+        )
+    temperature = np.clip(temperature, 15.0, None)
+    return current, voltage, temperature
+
+
+# =============================================================================
 # SQLITE: ИСТОРИЯ ТЕЛЕМЕТРИИ, СОБЫТИЙ, РЕМОНТОВ И ОБОРУДОВАНИЯ
 # =============================================================================
 
@@ -53,10 +164,15 @@ def timestamp_text(value: datetime | pd.Timestamp | date) -> str:
 
 
 def initialize_database() -> None:
-    """Создает локальную БД, заполняет год синтетических данных и архивирует старое."""
+    """Создает локальную БД, заполняет год согласованных данных и архивирует старое."""
     with db_session() as connection:
         connection.executescript(
             """
+            CREATE TABLE IF NOT EXISTS db_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS telemetry (
                 facility TEXT NOT NULL,
                 timestamp TEXT NOT NULL,
@@ -115,35 +231,48 @@ def initialize_database() -> None:
             """
         )
 
-        # В командной версии оставляем только один объект — ферму «Рассвет».
+        # Оставляем только ферму «Рассвет».
         for table in ("telemetry", "telemetry_archive", "events", "repairs", "equipment"):
             connection.execute(
                 f"DELETE FROM {table} WHERE facility != ?",
                 (FACILITIES[0],),
             )
 
+        meta_row = connection.execute(
+            "SELECT value FROM db_meta WHERE key = 'telemetry_model_version'"
+        ).fetchone()
+        current_version = meta_row[0] if meta_row else None
         total_rows = connection.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0]
-        if total_rows == 0:
+
+        # Если БД пустая или от старой (нефизичной) версии — пересоздаём только телеметрию.
+        if total_rows == 0 or current_version != TELEMETRY_MODEL_VERSION:
+            connection.execute("DELETE FROM telemetry")
+            connection.execute("DELETE FROM telemetry_archive")
+
             now_hour = pd.Timestamp.now().floor("h")
             date_index = pd.date_range(end=now_hour, periods=365 * 24, freq="h")
             seed_events: list[tuple[str, str, str, str, str, str]] = []
 
             for facility_index, facility in enumerate(FACILITIES):
                 rng = np.random.default_rng(20261125 + facility_index * 173)
-                phase = facility_index * 0.7
-                t = np.linspace(0, 4 * np.pi, len(date_index))
+                current, voltage, temperature = _generate_physical_series(
+                    length=len(date_index),
+                    rng=rng,
+                    phase=facility_index * 0.7,
+                    step_hours=1.0,
+                )
 
-                current = 15.0 + 1.25 * np.sin(t + phase) + rng.normal(0, 1.8, len(date_index))
-                voltage = 380.0 + rng.normal(0, 4.0, len(date_index)) + 1.2 * np.sin(t / 2 + phase)
-                temperature = 60.0 + 2.3 * np.sin(t + phase) + rng.normal(0, 2.4, len(date_index))
-
+                # Три учебных диагностических эпизода в истории:
+                # 1) локальный перегрев при нормальном токе (поймает тепловая невязка и лямбда T)
+                # 2) резкий скачок нагрузки + просадка напряжения + нагрев
+                # 3) просадка напряжения сети
                 episode_specs = [
-                    (1150 + facility_index * 37, 5, 12.0, 8.0, -7.0),
-                    (3900 + facility_index * 29, 4, 17.0, 23.0, -12.0),
-                    (6900 - facility_index * 23, 6, 10.0, 14.0, -8.0),
+                    (1150 + facility_index * 37, 5, 1.5, 22.0, -3.0),
+                    (3900 + facility_index * 29, 4, 24.0, 32.0, -14.0),
+                    (6900 - facility_index * 23, 6, 4.0, 8.0, -22.0),
                 ]
-                for start, length, current_add, temp_add, voltage_add in episode_specs:
-                    end = min(start + length, len(date_index))
+                for start, length_ep, current_add, temp_add, voltage_add in episode_specs:
+                    end = min(start + length_ep, len(date_index))
                     current[start:end] += current_add
                     temperature[start:end] += temp_add
                     voltage[start:end] += voltage_add
@@ -152,9 +281,9 @@ def initialize_database() -> None:
                     (
                         facility,
                         timestamp.to_pydatetime().isoformat(timespec="seconds"),
-                        float(max(0, current_value)),
+                        float(max(0.0, current_value)),
                         float(voltage_value),
-                        float(max(0, temperature_value)),
+                        float(max(0.0, temperature_value)),
                     )
                     for timestamp, current_value, voltage_value, temperature_value in zip(
                         date_index, current, voltage, temperature
@@ -167,28 +296,36 @@ def initialize_database() -> None:
                     rows,
                 )
 
-                for offset, parameter, description in [
-                    (1150 + facility_index * 37, "Температура", "Учебный эпизод повышения температуры в исторических данных."),
-                    (3900 + facility_index * 29, "Ток", "Учебный эпизод отклонения тока нагрузки."),
-                    (6900 - facility_index * 23, "Напряжение", "Учебный эпизод отклонения напряжения сети."),
-                ]:
-                    event_time = date_index[min(offset, len(date_index) - 1)].to_pydatetime()
-                    seed_events.append(
-                        (
-                            facility,
-                            event_time.isoformat(timespec="seconds"),
-                            "Историческое отклонение (симуляция)",
-                            "Предупреждение",
-                            parameter,
-                            description,
+                if total_rows == 0:
+                    for offset, parameter, description in [
+                        (1150 + facility_index * 37, "Температура", "Учебный эпизод локального перегрева при штатном токе."),
+                        (3900 + facility_index * 29, "Ток", "Учебный эпизод перегрузки и скачка температуры."),
+                        (6900 - facility_index * 23, "Напряжение", "Учебный эпизод просадки напряжения сети."),
+                    ]:
+                        event_time = date_index[min(offset, len(date_index) - 1)].to_pydatetime()
+                        seed_events.append(
+                            (
+                                facility,
+                                event_time.isoformat(timespec="seconds"),
+                                "Историческое отклонение (симуляция)",
+                                "Предупреждение",
+                                parameter,
+                                description,
+                            )
                         )
-                    )
 
-            connection.executemany(
-                """INSERT INTO events
-                   (facility, timestamp, event_type, severity, parameter, description)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                seed_events,
+            if seed_events:
+                connection.executemany(
+                    """INSERT INTO events
+                       (facility, timestamp, event_type, severity, parameter, description)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    seed_events,
+                )
+
+            connection.execute(
+                """INSERT OR REPLACE INTO db_meta (key, value)
+                   VALUES ('telemetry_model_version', ?)""",
+                (TELEMETRY_MODEL_VERSION,),
             )
 
         # В оперативной таблице остаются последние 365 дней; старые записи переносятся в архив.
@@ -376,56 +513,103 @@ def insert_equipment(
 
 
 # =============================================================================
-# ДАННЫЕ МОНИТОРИНГА И МОДЕЛЬ ИИ
+# ДАННЫЕ МОНИТОРИНГА И МОДЕЛЬ ИИ (ОБУЧЕНИЕ НА БД + ДИНАМИКА)
 # =============================================================================
 
 def create_monitoring_data(emergency: bool, seed: int) -> pd.DataFrame:
-    """Создает 100 учебных точек телеметрии с минутным шагом."""
+    """Создает 100 учебных точек телеметрии с минутным шагом и реальной физикой."""
     rng = np.random.default_rng(seed)
     timestamps = pd.date_range(end=pd.Timestamp.now().floor("s"), periods=100, freq="min")
-    current = rng.normal(loc=15.0, scale=2.0, size=100)
-    voltage = rng.normal(loc=380.0, scale=5.0, size=100)
-    temperature = rng.normal(loc=60.0, scale=3.0, size=100)
+
+    current, voltage, temperature = _generate_physical_series(
+        length=100,
+        rng=rng,
+        phase=0.0,
+        step_hours=1.0 / 60.0,
+    )
 
     if emergency:
-        current[-10:] = rng.normal(loc=45.0, scale=5.0, size=10)
-        temperature[-10:] = rng.normal(loc=110.0, scale=10.0, size=10)
+        # Аварийный разгон тока на последних 10 точках, просадка напряжения и инерционный разогрев
+        current[-10:] = rng.normal(loc=45.0, scale=3.5, size=10)
+        voltage[-10:] = expected_voltage_v(current[-10:]) + rng.normal(0.0, 2.5, size=10)
+        for idx in range(90, 100):
+            t_target = float(expected_temperature_c(current[idx]))
+            temperature[idx] = temperature[idx - 1] + 0.35 * (t_target - temperature[idx - 1]) + rng.normal(0.0, 1.5)
 
     return pd.DataFrame(
         {
             "Время": timestamps,
-            "Ток": np.clip(current, 0, None),
+            "Ток": np.clip(current, 0.0, None),
             "Напряжение": voltage,
-            "Температура": np.clip(temperature, 0, None),
+            "Температура": np.clip(temperature, 0.0, None),
         }
     )
 
 
-def train_anomaly_model(seed: int = 42) -> IsolationForest:
-    rng = np.random.default_rng(seed)
-    normal_samples = pd.DataFrame(
-        {
-            "Ток": rng.normal(15.0, 2.0, 900),
-            "Напряжение": rng.normal(380.0, 5.0, 900),
-            "Температура": rng.normal(60.0, 3.0, 900),
+def _load_training_telemetry(facility: str) -> pd.DataFrame:
+    with db_session() as connection:
+        rows = connection.execute(
+            """SELECT timestamp, current_a, voltage_v, temperature_c
+               FROM telemetry
+               WHERE facility = ?
+               ORDER BY timestamp DESC
+               LIMIT 8760""",
+            (facility,),
+        ).fetchall()
+
+    if not rows:
+        return create_monitoring_data(emergency=False, seed=42)
+
+    df = pd.DataFrame([dict(row) for row in reversed(rows)])
+    df = df.rename(
+        columns={
+            "timestamp": "Время",
+            "current_a": "Ток",
+            "voltage_v": "Напряжение",
+            "temperature_c": "Температура",
         }
     )
-    model = IsolationForest(n_estimators=160, contamination=0.025, random_state=seed)
-    model.fit(normal_samples)
+    return df
+
+
+def train_anomaly_model(facility: str = FACILITIES[0], seed: int = 42) -> IsolationForest:
+    """Обучает IsolationForest на истории из БД с физическими и lambda-признаками."""
+    history_df = _load_training_telemetry(facility)
+    features = build_ml_features(history_df)
+    model = IsolationForest(n_estimators=180, contamination=0.02, random_state=seed)
+    model.fit(features)
     return model
 
 
 @st.cache_resource(show_spinner=False)
-def get_ai_model() -> IsolationForest:
-    return train_anomaly_model()
+def get_ai_model(facility: str = FACILITIES[0]) -> IsolationForest:
+    return train_anomaly_model(facility=facility)
 
 
-def classify_last_point(data: pd.DataFrame) -> tuple[str, float]:
-    model = get_ai_model()
-    point = data[["Ток", "Напряжение", "Температура"]].tail(1)
-    prediction = int(model.predict(point)[0])
-    score = float(model.decision_function(point)[0])
+def classify_last_point(data: pd.DataFrame, facility: str = FACILITIES[0]) -> tuple[str, float]:
+    model = get_ai_model(facility)
+    features = build_ml_features(data).tail(1)
+    prediction = int(model.predict(features)[0])
+    score = float(model.decision_function(features)[0])
     return ("аномалия" if prediction == -1 else "норма", score)
+
+
+def classify_simulator_point(
+    current_a: float,
+    voltage_v: float,
+    temperature_c: float,
+    facility: str = FACILITIES[0],
+) -> tuple[int, float, dict[str, float]]:
+    """Оценивает одиночную точку из симулятора с расчетом физических невязок."""
+    model = get_ai_model(facility)
+    sample = pd.DataFrame(
+        [{"Ток": float(current_a), "Напряжение": float(voltage_v), "Температура": float(temperature_c)}]
+    )
+    features = build_ml_features(sample)
+    prediction = int(model.predict(features)[0])
+    score = float(model.decision_function(features)[0])
+    physics = compute_latest_physics(sample)
+    return prediction, score, physics
 
 
 def is_parameter_anomaly(data: pd.DataFrame, parameter: str) -> pd.Series:

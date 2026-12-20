@@ -27,6 +27,8 @@ from services import (
     add_event,
     append_measurement,
     classify_last_point,
+    classify_simulator_point,
+    compute_latest_physics,
     create_monitoring_data,
     get_ai_model,
     initialize_database,
@@ -379,17 +381,19 @@ if main_page == "Мониторинг":
             st.session_state.monitoring_cache_key = None
             latest_frame = get_monitoring_data()
             append_measurement(st.session_state.facility, latest_frame.iloc[-1])
+            get_ai_model.clear()
             add_event(
                 st.session_state.facility,
                 "Обновление телеметрии",
                 "Информация",
                 "Ток / напряжение / температура",
-                "В локальную демонстрационную базу добавлена новая точка телеметрии.",
+                "В локальную демонстрационную базу добавлена новая точка телеметрии, ИИ-модель обновлена.",
             )
             st.rerun()
 
     monitoring_data = get_monitoring_data()
-    ai_class, ai_score = classify_last_point(monitoring_data)
+    ai_class, ai_score = classify_last_point(monitoring_data, st.session_state.facility)
+    physics = compute_latest_physics(monitoring_data)
     latest = monitoring_data.iloc[-1]
 
     metric_cols = st.columns(4, gap="medium")
@@ -411,6 +415,12 @@ if main_page == "Мониторинг":
         "АНОМАЛИЯ" if ai_class == "аномалия" or st.session_state.emergency else "НОРМА",
         f"оценка {ai_score:.3f}",
         delta_color="off",
+    )
+
+    st.caption(
+        f"Физика и динамика (AI Core): полная мощность S = {physics['power_kva']:.2f} кВА · "
+        f"ожидаемая T(I) = {physics['t_expected']:.1f} °C (невязка ΔT = {physics['thermal_residual']:+.1f} °C) · "
+        f"λ_I = {physics['lambda_i']:+.2f} А/шаг · λ_T = {physics['lambda_t']:+.2f} °C/шаг"
     )
 
     st.markdown(
@@ -668,23 +678,23 @@ if main_page == "Симулятор":
         )
 
     if run_check:
-        model = get_ai_model()
-        sample = pd.DataFrame(
-            [{"Ток": float(simulator_current), "Напряжение": float(simulator_voltage), "Температура": float(simulator_temperature)}]
+        prediction, score, physics = classify_simulator_point(
+            simulator_current,
+            simulator_voltage,
+            simulator_temperature,
+            facility=st.session_state.facility,
         )
-        prediction = int(model.predict(sample)[0])
-        score = float(model.decision_function(sample)[0])
         critical = (
-            simulator_current > CURRENT_CRITICAL_A
-            or simulator_temperature >= TEMPERATURE_CRITICAL_C
-            or simulator_voltage < 355
-            or simulator_voltage > 405
+                simulator_current > CURRENT_CRITICAL_A
+                or simulator_temperature >= TEMPERATURE_CRITICAL_C
+                or simulator_voltage < 355
+                or simulator_voltage > 405
         )
         warning = (
-            simulator_current > CURRENT_WARNING_A
-            or simulator_temperature > TEMPERATURE_WARNING_C
-            or simulator_voltage < VOLTAGE_LOW_V
-            or simulator_voltage > VOLTAGE_HIGH_V
+                simulator_current > CURRENT_WARNING_A
+                or simulator_temperature > TEMPERATURE_WARNING_C
+                or simulator_voltage < VOLTAGE_LOW_V
+                or simulator_voltage > VOLTAGE_HIGH_V
         )
         st.session_state.simulator_result = {
             "critical": critical,
@@ -694,25 +704,31 @@ if main_page == "Симулятор":
             "current": simulator_current,
             "voltage": simulator_voltage,
             "temperature": simulator_temperature,
+            "physics": physics,
         }
 
     if st.session_state.simulator_result is not None:
         result = st.session_state.simulator_result
+        phys = result["physics"]
         if result["critical"]:
             st.markdown(
                 "<div class='emergency-alert'><strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ</strong><p>Один или несколько параметров вышли за демонстрационные критические пороги.</p></div>",
                 unsafe_allow_html=True,
             )
         elif result["warning"] or result["prediction"] == -1:
-            st.warning("Обнаружено отклонение от условного рабочего профиля. Рекомендуется проверить исходные данные и состояние оборудования.")
+            st.warning(
+                "Обнаружено отклонение от физического профиля (включая тепловую невязку). Рекомендуется проверить состояние оборудования.")
         else:
-            st.success("В пределах демонстрационного профиля. Статистическая модель не обнаружила выраженную аномалию.")
+            st.success("В пределах демонстрационного профиля. Статистическая модель и физика в норме.")
 
         result_cols = st.columns(4)
-        result_cols[0].metric("Ток", f"{result['current']} А")
-        result_cols[1].metric("Напряжение", f"{result['voltage']} В")
-        result_cols[2].metric("Температура", f"{result['temperature']} °C")
-        result_cols[3].metric("IsolationForest", "Аномалия" if result["prediction"] == -1 else "Норма", f"score {result['score']:.4f}")
+        result_cols[0].metric("Ток", f"{result['current']} А", f"S = {phys['power_kva']:.2f} кВА", delta_color="off")
+        result_cols[1].metric("Напряжение", f"{result['voltage']} В", f"ожид. {phys['u_expected']:.1f} В",
+                              delta_color="off")
+        result_cols[2].metric("Температура", f"{result['temperature']} °C",
+                              f"невязка {phys['thermal_residual']:+.1f} °C", delta_color="off")
+        result_cols[3].metric("IsolationForest (БД)", "Аномалия" if result["prediction"] == -1 else "Норма",
+                              f"score {result['score']:.4f}", delta_color="off")
     else:
         st.info("Задайте параметры и нажмите «Проверить параметры через ИИ».")
 
