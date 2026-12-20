@@ -108,17 +108,17 @@ FACILITIES = ["Ферма «Рассвет»"]
 DB_PATH = Path(__file__).resolve().with_name("substation_demo.db")
 
 COLORS = {
-    "background": "#03050A",
-    "panel": "#0A0F1D",
-    "panel_alt": "#111827",
-    "white": "#F8FAFC",
-    "indigo": "#4F46E5",
-    "orange": "#FF8C00",
-    "cyan": "#00F0FF",
+    "background": "#EAF4FF",
+    "panel": "#FFFFFF",
+    "panel_alt": "#F2F7FF",
+    "white": "#FFFFFF",
+    "indigo": "#2563EB",
+    "orange": "#2563EB",
+    "cyan": "#60A5FA",
     "yellow": "#F59E0B",
     "green": "#22C55E",
-    "text": "#E5E7EB",
-    "muted": "#94A3B8",
+    "text": "#183153",
+    "muted": "#60758F",
 }
 
 # Демонстрационные границы интерфейса. Это не уставки реальной защиты.
@@ -136,7 +136,7 @@ PARAMETERS: dict[str, dict[str, Any]] = {
         "db_column": "current_a",
         "symbol": "I",
         "unit": "А",
-        "color": "#00F0FF",
+        "color": "#3B82F6",
         "range": [0, 65],
         "normal": (10, 20),
         "warning": (20, 40),
@@ -148,7 +148,7 @@ PARAMETERS: dict[str, dict[str, Any]] = {
         "db_column": "voltage_v",
         "symbol": "U",
         "unit": "В",
-        "color": "#9B8CFF",
+        "color": "#6366F1",
         "range": [340, 420],
         "normal": (370, 390),
         "warning_low": (355, 370),
@@ -162,7 +162,7 @@ PARAMETERS: dict[str, dict[str, Any]] = {
         "db_column": "temperature_c",
         "symbol": "T",
         "unit": "°C",
-        "color": "#FFC266",
+        "color": "#0EA5E9",
         "range": [30, 130],
         "normal": (50, 70),
         "warning": (70, 90),
@@ -1189,6 +1189,228 @@ st.markdown(
         outline: none !important;
         box-shadow: none !important;
     }
+
+    /* ================================================================
+       СВЕТЛАЯ ГОЛУБО-СИНЯЯ ТЕМА
+       ================================================================ */
+    :root {
+        --bg: #EAF4FF !important;
+        --panel: #FFFFFF !important;
+        --panel-alt: #F2F7FF !important;
+        --indigo: #2563EB !important;
+        --orange: #2563EB !important;
+        --cyan: #60A5FA !important;
+        --text: #183153 !important;
+        --muted: #60758F !important;
+        --primary-color: #2563EB !important;
+        --st-primary-color: #2563EB !important;
+    }
+    html, body, [data-testid="stAppViewContainer"], .stApp,
+    [data-testid="stMain"], [data-testid="stMainBlockContainer"] {
+        background: #EAF4FF !important;
+        color: #183153 !important;
+        box-shadow: none !important;
+    }
+    [data-testid="stAppViewContainer"] {
+        background: linear-gradient(135deg, #F5FAFF 0%, #EAF4FF 52%, #DCEBFF 100%) !important;
+    }
+    [data-testid="stHeader"] { background: transparent !important; }
+    .block-container { color: #183153 !important; }
+
+    /* Основной текст и заголовки */
+    .stApp p, .stApp li, .stApp label, .stApp span,
+    .stApp [data-testid="stMarkdownContainer"] {
+        color: #294568;
+    }
+    .stApp h1, .stApp h2, .stApp h3, .stApp h4,
+    .stApp [data-testid="stHeadingWithActionElements"] {
+        color: #153B70 !important;
+    }
+    [data-testid="stCaptionContainer"], .stCaption {
+        color: #60758F !important;
+    }
+
+    /* Контейнеры, карточки и метрики */
+    [data-testid="stMetric"],
+    [data-testid="stVerticalBlockBorderWrapper"],
+    [data-testid="stExpander"],
+    [data-testid="stForm"],
+    [data-testid="stDataFrame"],
+    [data-testid="stTable"] {
+        background: rgba(255,255,255,.92) !important;
+        border: 1px solid #C7DDF8 !important;
+        border-radius: 14px !important;
+        color: #183153 !important;
+        box-shadow: 0 4px 16px rgba(37,99,235,.07) !important;
+    }
+    [data-testid="stMetricLabel"] { color: #54708F !important; }
+    [data-testid="stMetricValue"] { color: #174A91 !important; }
+    [data-testid="stMetricDelta"] { color: #2563EB !important; }
+
+    /* Кнопки */
+    [data-testid="stButton"] button,
+    [data-testid="stDownloadButton"] button,
+    [data-testid="stFormSubmitButton"] button {
+        background: linear-gradient(135deg, #2563EB, #3B82F6) !important;
+        color: #FFFFFF !important;
+        border: 1px solid #1D4ED8 !important;
+        border-radius: 10px !important;
+        box-shadow: 0 3px 9px rgba(37,99,235,.16) !important;
+    }
+    [data-testid="stButton"] button:hover,
+    [data-testid="stDownloadButton"] button:hover,
+    [data-testid="stFormSubmitButton"] button:hover {
+        background: linear-gradient(135deg, #1D4ED8, #2563EB) !important;
+        border-color: #1E40AF !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 5px 14px rgba(37,99,235,.24) !important;
+    }
+
+    /* Поля ввода, списки и селекторы */
+    input, textarea, [data-baseweb="select"] > div,
+    [data-testid="stNumberInput"] input,
+    [data-testid="stTextInput"] input,
+    [data-testid="stDateInput"] input {
+        background: #FFFFFF !important;
+        color: #183153 !important;
+        border-color: #B8D2F2 !important;
+    }
+    [data-baseweb="popover"], [data-baseweb="menu"],
+    [data-baseweb="select"] [role="listbox"] {
+        background: #FFFFFF !important;
+        color: #183153 !important;
+        border: 1px solid #C7DDF8 !important;
+    }
+    [data-baseweb="menu"] [role="option"] {
+        color: #294568 !important;
+    }
+    [data-baseweb="menu"] [role="option"]:hover,
+    [data-baseweb="menu"] [role="option"][aria-selected="true"] {
+        background: #DBEAFE !important;
+        color: #174A91 !important;
+    }
+
+    /* Вкладки и выбранные элементы */
+    [data-testid="stTabs"] button[role="tab"] {
+        color: #426184 !important;
+    }
+    [data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
+        color: #174A91 !important;
+        border-bottom: 3px solid #2563EB !important;
+        background: rgba(219,234,254,.72) !important;
+        box-shadow: none !important;
+    }
+    [data-testid="stTabs"] [data-baseweb="tab-highlight"],
+    [data-baseweb="tab-highlight"] {
+        background: #2563EB !important;
+        box-shadow: none !important;
+    }
+    input[type="radio"], input[type="checkbox"] { accent-color: #2563EB !important; }
+
+    /* Диалоговые окна */
+    div[data-testid="stDialog"] {
+        background: rgba(24,49,83,.32) !important;
+        backdrop-filter: blur(5px) !important;
+        -webkit-backdrop-filter: blur(5px) !important;
+    }
+    div[data-testid="stDialog"] [role="dialog"] {
+        background: linear-gradient(145deg, #FFFFFF, #F0F7FF) padding-box,
+                    linear-gradient(135deg, #60A5FA, #2563EB) border-box !important;
+        color: #183153 !important;
+        border: 2px solid transparent !important;
+        box-shadow: 0 18px 55px rgba(30,64,120,.20) !important;
+    }
+    div[data-testid="stDialog"] [role="dialog"] p,
+    div[data-testid="stDialog"] [role="dialog"] li,
+    div[data-testid="stDialog"] [role="dialog"] label,
+    div[data-testid="stDialog"] [role="dialog"] span {
+        color: #294568 !important;
+    }
+    div[data-testid="stDialog"] [role="dialog"] h1,
+    div[data-testid="stDialog"] [role="dialog"] h2,
+    div[data-testid="stDialog"] [role="dialog"] h3,
+    div[data-testid="stDialog"] [role="dialog"] h4 {
+        color: #153B70 !important;
+    }
+
+    /* Светло-голубые карточки документации */
+    .st-key-docs-requirements-card,
+    .st-key-docs-roles-card,
+    .st-key-docs-glossary-card {
+        background: #FFFFFF !important;
+        border-color: #A9CCF5 !important;
+        box-shadow: 0 5px 18px rgba(37,99,235,.09) !important;
+    }
+    .st-key-docs-requirements-card:hover,
+    .st-key-docs-roles-card:hover,
+    .st-key-docs-glossary-card:hover {
+        border-color: #3B82F6 !important;
+        box-shadow: 0 6px 20px rgba(37,99,235,.16) !important;
+    }
+    .doc-card-title { color: #174A91 !important; }
+    .doc-card-desc { color: #60758F !important; }
+    .doc-card-symbol { color: #2563EB !important; }
+
+    /* Прокрутка — спокойный сине-голубой градиент без неонового эффекта */
+    * {
+        scrollbar-color: #60A5FA #E1EEFF !important;
+    }
+    *::-webkit-scrollbar-track {
+        background: #E1EEFF !important;
+        border: 1px solid #C7DDF8 !important;
+    }
+    *::-webkit-scrollbar-thumb {
+        background: linear-gradient(180deg, #2563EB, #60A5FA) !important;
+        border: 2px solid #E1EEFF !important;
+        box-shadow: none !important;
+    }
+    *::-webkit-scrollbar-thumb:hover {
+        background: linear-gradient(180deg, #1D4ED8, #3B82F6) !important;
+        box-shadow: none !important;
+    }
+
+    /* Таблицы */
+    table, [data-testid="stTable"] table {
+        color: #294568 !important;
+        background: #FFFFFF !important;
+    }
+    th {
+        background: #DBEAFE !important;
+        color: #174A91 !important;
+    }
+    td {
+        background: #FFFFFF !important;
+        color: #294568 !important;
+        border-color: #D7E6F8 !important;
+    }
+    tr:nth-child(even) td { background: #F2F7FF !important; }
+
+    /* Линии, рамки и фокус */
+    hr { border-color: #C7DDF8 !important; }
+    [data-testid="stDataFrame"] { border-color: #C7DDF8 !important; }
+    [data-testid="stButton"] button:focus-visible,
+    [data-testid="stDownloadButton"] button:focus-visible,
+    [data-testid="stFormSubmitButton"] button:focus-visible,
+    [data-testid="stSelectbox"] [data-baseweb="select"]:focus-within,
+    [data-testid="stDateInput"]:focus-within,
+    [data-testid="stTextInput"]:focus-within,
+    [data-testid="stNumberInput"]:focus-within {
+        outline: 2px solid #60A5FA !important;
+        border-color: #2563EB !important;
+        box-shadow: 0 0 0 2px rgba(96,165,250,.18) !important;
+    }
+
+    /* Предупреждение об аварии сохраняет красный цвет для понятного сигнала. */
+    .emergency-alert {
+        color: #7F1D1D !important;
+        background: #FEF2F2 !important;
+        border-color: #FCA5A5 !important;
+        box-shadow: 0 3px 12px rgba(220,38,38,.10) !important;
+        animation: none !important;
+    }
+    .emergency-alert strong { color: #991B1B !important; }
+    .emergency-alert p { color: #7F1D1D !important; }
+
     </style>
     """,
     unsafe_allow_html=True,
@@ -1694,7 +1916,7 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
             mode="lines+markers",
             name=f"{parameter}, {meta['unit']}",
             line={"color": meta["color"], "width": 2.7},
-            marker={"size": 6, "color": meta["color"], "opacity": 0.82, "line": {"width": 0.6, "color": "#F8FAFC"}},
+            marker={"size": 6, "color": meta["color"], "opacity": 0.82, "line": {"width": 0.6, "color": "#183153"}},
             hovertemplate="%{x|%d.%m.%Y %H:%M:%S}<br>"
             + f"{parameter}: %{{y:.2f}} {meta['unit']}<extra></extra>",
         )
@@ -1712,12 +1934,12 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
     )
     add_reference_zones(fig, parameter)
     fig.update_layout(
-        title={"text": meta["description"], "x": 0.035, "xanchor": "left", "font": {"size": 14, "color": "#F8FAFC"}},
+        title={"text": meta["description"], "x": 0.035, "xanchor": "left", "font": {"size": 14, "color": "#183153"}},
         height=355,
         margin={"l": 16, "r": 13, "t": 53, "b": 45},
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(5,10,20,0.62)",
-        font={"family": "Montserrat, sans-serif", "color": "#CBD5E1", "size": 10},
+        plot_bgcolor="rgba(239,246,255,0.96)",
+        font={"family": "Montserrat, sans-serif", "color": "#294568", "size": 10},
         hovermode="x unified",
         showlegend=False,
     )
@@ -1727,7 +1949,7 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         linecolor="rgba(148,163,184,0.28)",
-        tickfont={"color": "#A5B4FC", "size": 9},
+        tickfont={"color": "#315B91", "size": 9},
     )
     fig.update_yaxes(
         title=f"{parameter}, {meta['unit']}",
@@ -1735,7 +1957,7 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         linecolor="rgba(148,163,184,0.28)",
-        tickfont={"color": "#CBD5E1", "size": 9},
+        tickfont={"color": "#294568", "size": 9},
     )
     return fig
 
@@ -1748,8 +1970,8 @@ def make_history_chart(data: pd.DataFrame, parameter: str, title_suffix: str = "
             title="Нет измерений за выбранный период",
             height=510,
             paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(5,10,20,0.62)",
-            font={"family": "Montserrat, sans-serif", "color": "#CBD5E1"},
+            plot_bgcolor="rgba(239,246,255,0.96)",
+            font={"family": "Montserrat, sans-serif", "color": "#294568"},
         )
         return fig
 
@@ -1797,12 +2019,12 @@ def make_history_chart(data: pd.DataFrame, parameter: str, title_suffix: str = "
             "text": f"{meta['description']} · {title_suffix}" if title_suffix else meta["description"],
             "x": 0.025,
             "xanchor": "left",
-            "font": {"size": 16, "color": "#F8FAFC"},
+            "font": {"size": 16, "color": "#183153"},
         },
         height=520,
         margin={"l": 25, "r": 20, "t": 60, "b": 35},
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(5,10,20,0.62)",
+        plot_bgcolor="rgba(239,246,255,0.96)",
         font={"family": "Montserrat, sans-serif", "color": "#CBD5E1", "size": 11},
         hovermode="x unified",
         showlegend=True,
