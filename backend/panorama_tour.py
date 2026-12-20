@@ -1,22 +1,26 @@
+from __future__ import annotations
+
 import base64
 import sqlite3
-from pathlib import Path
+
 import streamlit as st
 import streamlit.components.v1 as components
 
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "substation_demo.db"
-HTML_PATH = BASE_DIR / "panorama.html"
-IMG_PATH = BASE_DIR / "pano1.webp"
-JS_PATH = BASE_DIR / "pannellum.js"
-CSS_PATH = BASE_DIR / "pannellum.css"
+from config import BASE_DIR, DB_PATH
+
+FRONTEND_DIR = BASE_DIR / "frontend"
+ASSETS_DIR = FRONTEND_DIR / "assets"
+
+HTML_PATH = FRONTEND_DIR / "panorama.html"
+IMG_PATH = ASSETS_DIR / "pano1.jpg"
+JS_PATH = ASSETS_DIR / "pannellum.js"
+CSS_PATH = ASSETS_DIR / "pannellum.css"
 
 
-def render_panorama_page(facility: str):
+def render_panorama_page(facility: str) -> None:
     st.markdown(
-        '<div class="section-heading">3D-осмотр подстанции · '
-        + facility + '</div>',
-        unsafe_allow_html=True
+        f'<div class="section-heading">3D-осмотр подстанции · {facility}</div>',
+        unsafe_allow_html=True,
     )
 
     missing = [
@@ -33,17 +37,19 @@ def render_panorama_page(facility: str):
 
     if DB_PATH.exists():
         conn = sqlite3.connect(DB_PATH)
-        row = conn.execute(
-            """
-            SELECT current_a, voltage_v, temperature_c
-            FROM telemetry
-            WHERE facility = ?
-            ORDER BY timestamp DESC
-            LIMIT 1
-            """,
-            (facility,),
-        ).fetchone()
-        conn.close()
+        try:
+            row = conn.execute(
+                """
+                SELECT current_a, voltage_v, temperature_c
+                FROM telemetry
+                WHERE facility = ?
+                ORDER BY timestamp DESC
+                LIMIT 1
+                """,
+                (facility,),
+            ).fetchone()
+        finally:
+            conn.close()
 
         if row:
             current_a, voltage_v, temp_c = row
@@ -53,10 +59,7 @@ def render_panorama_page(facility: str):
     c2.metric("Напряжение сети", f"{voltage_v:.1f} В")
     c3.metric("Температура", f"{temp_c:.1f} °C")
 
-    img_b64 = base64.b64encode(
-        IMG_PATH.read_bytes()
-    ).decode("utf-8")
-
+    img_b64 = base64.b64encode(IMG_PATH.read_bytes()).decode("utf-8")
     js_code = JS_PATH.read_text(encoding="utf-8")
     css_code = CSS_PATH.read_text(encoding="utf-8")
     html_code = HTML_PATH.read_text(encoding="utf-8")
@@ -65,17 +68,11 @@ def render_panorama_page(facility: str):
         f"<style>{css_code}</style>\n"
         f"<script>\n{js_code}\n</script>\n"
     )
-
     html_code = header_inject + html_code
 
     image_data = f"data:image/webp;base64,{img_b64}"
-
-    html_code = html_code.replace(
-        "/app/static/pano1.jpg", image_data
-    )
-    html_code = html_code.replace(
-        "/app/static/pano1.webp", image_data
-    )
+    html_code = html_code.replace("/app/static/pano1.jpg", image_data)
+    html_code = html_code.replace("/app/static/pano1.webp", image_data)
 
     html_code = (
         html_code
