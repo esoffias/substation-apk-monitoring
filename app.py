@@ -1914,7 +1914,7 @@ def show_menu_dialog() -> None:
     )
 
 
-@st.dialog("Об авторе", width=540)
+@st.dialog("О команде", width=540)
 def show_author_dialog() -> None:
     st.html(
         textwrap.dedent(f"""
@@ -1934,9 +1934,10 @@ def show_author_dialog() -> None:
             <p>Благодарю за интерес к проекту и внимание к моей работе. Надеюсь, платформа поможет наглядно представить, как цифровые технологии и анализ данных могут способствовать повышению надёжности электроснабжения объектов агропромышленного комплекса.</p>
 
             <div class="author-footer">
-                <span>АВТОР ПРОЕКТА</span>
+                <span>КОМАНДА ПРОЕКТА</span>
                 <strong>Болтикова Софья Александровна</strong>
-                <small><a href="https://github.com/esoffias" target="_blank" rel="noopener noreferrer">GitHub · github.com/esoffias</a></small>
+                <strong>Комарова Виктория Валерьевна</strong>
+                <strong>Костюкевич Никита Сергеевич</strong>
             </div>
         </div>
         """).strip(),
@@ -2087,7 +2088,7 @@ with nav_center:
     st.markdown(f'<div class="hero-title">{APP_TITLE}</div>', unsafe_allow_html=True)
     st.markdown('<div class="hero-subtitle">Интеллектуальная система контроля технического состояния</div>', unsafe_allow_html=True)
 with nav_right:
-    if st.button("♙  Об авторе", key="open_author_info", width="stretch"):
+    if st.button("♙  О команде", key="open_author_info", width="stretch"):
         show_author_dialog()
 
 st.markdown(
@@ -2736,6 +2737,14 @@ if main_page == "Документация":
 
 st.markdown("---")
 st.markdown(
-    f'<div style="text-align:center;color:#64748B;font-size:0.72rem;letter-spacing:0.12em;">ПОДСТАНЦИЯ АПК · DEMO BUILD · {html.escape(AUTHOR_FULL_NAME)}</div>',
+    '<div style="text-align:center;color:#64748B;font-size:0.72rem;letter-spacing:0.04em;">'
+    'ПОДСТАНЦИЯ АПК · DEMO BUILD<br>'
+    '<span style="display:inline-block;margin-top:0.45rem;">'
+    'Болтикова Софья Александровна '
+    '<span style="color:#A855F7;">●</span> '
+    'Комарова Виктория Валерьевна '
+    '<span style="color:#A855F7;">●</span> '
+    'Костюкевич Никита Сергеевич'
+    '</span></div>',
     unsafe_allow_html=True,
 )
