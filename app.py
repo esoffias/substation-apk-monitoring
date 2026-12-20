@@ -1168,6 +1168,27 @@ st.markdown(
         box-shadow: 0 0 17px rgba(0,240,255,.78), 0 0 26px rgba(79,70,229,.42) !important;
     }
 
+    
+
+    /* Графики остаются статичными по размеру: без оранжевой рамки и свечения. */
+    [data-testid="stPlotlyChart"],
+    [data-testid="stPlotlyChart"]:hover,
+    [data-testid="stPlotlyChart"]:focus,
+    [data-testid="stPlotlyChart"]:focus-within {
+        border: none !important;
+        outline: none !important;
+        background: transparent !important;
+        box-shadow: none !important;
+        transform: none !important;
+        filter: none !important;
+        transition: none !important;
+        cursor: default !important;
+    }
+    [data-testid="stPlotlyChart"] .js-plotly-plot {
+        border: none !important;
+        outline: none !important;
+        box-shadow: none !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1792,13 +1813,7 @@ def make_history_chart(data: pd.DataFrame, parameter: str, title_suffix: str = "
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         tickformat="%d.%m.%Y<br>%H:%M",
-        rangeslider={
-            "visible": True,
-            "bgcolor": "rgba(79,70,229,0.19)",
-            "bordercolor": "#00BFFF",
-            "borderwidth": 1,
-            "thickness": 0.12,
-        },
+        rangeslider={"visible": False},
     )
     fig.update_yaxes(
         title=f"{parameter}, {meta['unit']}",
@@ -2207,7 +2222,7 @@ if main_page == "Мониторинг":
                 chart_event = st.plotly_chart(
                     make_overview_chart(monitoring_data, parameter),
                     width="stretch",
-                    config={"displayModeBar": False, "scrollZoom": True},
+                    config={"displayModeBar": False, "scrollZoom": False},
                     key=f"overview_chart_{parameter}_{st.session_state.chart_reset_token}",
                     on_select="rerun",
                     selection_mode="points",
@@ -2294,7 +2309,7 @@ if main_page == "Мониторинг":
         st.plotly_chart(
             detail_figure,
             width="stretch",
-            config={"displayModeBar": True, "displaylogo": False, "scrollZoom": True},
+            config={"displayModeBar": True, "displaylogo": False, "scrollZoom": False},
             key="expanded_parameter_history_chart",
         )
 
@@ -2558,7 +2573,7 @@ if main_page == "Архив и обслуживание":
             st.plotly_chart(
                 archive_fig,
                 width="stretch",
-                config={"displayModeBar": True, "displaylogo": False, "scrollZoom": True},
+                config={"displayModeBar": True, "displaylogo": False, "scrollZoom": False},
                 key="long_term_archive_chart",
             )
             summary_cols = st.columns(4)
