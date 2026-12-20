@@ -104,7 +104,7 @@ st.set_page_config(
 
 APP_TITLE = "МОНИТОРИНГ ПОДСТАНЦИЙ АПК"
 AUTHOR_FULL_NAME = "Софья Александровна Болтикова"
-FACILITIES = ["Ферма «Рассвет»", "Элеватор «Заря»", "Птицефабрика «Юг»"]
+FACILITIES = ["Ферма «Рассвет»"]
 DB_PATH = Path(__file__).resolve().with_name("substation_demo.db")
 
 COLORS = {
@@ -1035,11 +1035,15 @@ st.markdown(
         font-size: .68rem !important;
         letter-spacing: .08em !important;
     }
-    .author-dialog-panel .author-footer strong {
+    .author-dialog-panel .author-footer .team-member {
+        display: block !important;
         color: #14285B !important;
         font-family: 'Space Grotesk', sans-serif !important;
-        font-size: .98rem !important;
+        font-size: .90rem !important;
+        font-weight: 600 !important;
+        line-height: 1.45 !important;
         letter-spacing: 0 !important;
+        margin: 0 !important;
     }
     .author-dialog-panel .author-footer small {
         color: #64748B !important;
@@ -1261,6 +1265,15 @@ def initialize_database() -> None:
             );
             """
         )
+
+        # В командной версии оставляем только один объект — ферму «Рассвет».
+        # Удаляем ранее созданные демонстрационные записи остальных объектов,
+        # чтобы они не появлялись в архиве, журнале событий и реестрах.
+        for table in ("telemetry", "telemetry_archive", "events", "repairs", "equipment"):
+            connection.execute(
+                f'DELETE FROM {table} WHERE facility != ?',
+                (FACILITIES[0],),
+            )
 
         total_rows = connection.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0]
         if total_rows == 0:
@@ -1935,9 +1948,9 @@ def show_author_dialog() -> None:
 
             <div class="author-footer">
                 <span>КОМАНДА ПРОЕКТА</span>
-                <strong>Болтикова Софья Александровна</strong>
-                <strong>Комарова Виктория Валерьевна</strong>
-                <strong>Костюкевич Никита Сергеевич</strong>
+                <span class="team-member">Болтикова Софья Александровна</span>
+                <span class="team-member">Комарова Виктория Валерьевна</span>
+                <span class="team-member">Костюкевич Никита Сергеевич</span>
             </div>
         </div>
         """).strip(),
