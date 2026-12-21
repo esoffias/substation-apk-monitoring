@@ -1193,19 +1193,20 @@ st.markdown(
 
     /* Дополнительные размеры элементов по результатам проверки интерфейса. */
     [data-testid="stRadio"] [role="radiogroup"] {
-        gap: 0.75rem !important;
+        gap: 0.9rem !important;
         justify-content: center !important;
+        flex-wrap: wrap !important;
     }
     [data-testid="stRadio"] [role="radio"] {
-        min-height: 3.25rem !important;
-        padding: 0.82rem 1.22rem !important;
-        font-size: 1.02rem !important;
+        min-height: 3.55rem !important;
+        padding: 0.9rem 1.35rem !important;
+        font-size: 1.10rem !important;
         font-weight: 700 !important;
         border-radius: 12px !important;
     }
     [data-testid="stRadio"] [role="radio"] p,
     [data-testid="stRadio"] [role="radio"] span {
-        font-size: 1.02rem !important;
+        font-size: 1.10rem !important;
     }
     .graph-section-title {
         color: #DCE6FF;
@@ -1216,13 +1217,13 @@ st.markdown(
     }
     .simulator-intro p {
         color: #E5E7EB !important;
-        font-size: 1.00rem !important;
-        line-height: 1.72 !important;
+        font-size: 1.12rem !important;
+        line-height: 1.78 !important;
         margin: 0.25rem 0 0.55rem !important;
     }
     .simulator-intro p strong {
         color: #FFFFFF !important;
-        font-size: 1.05rem !important;
+        font-size: 1.17rem !important;
     }
     .diagnostic-card p,
     .model-note-card p {
@@ -2148,11 +2149,11 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
     )
     add_reference_zones(fig, parameter)
     fig.update_layout(
-        height=485,
-        margin={"l": 42, "r": 28, "t": 28, "b": 58},
+        height=650,
+        margin={"l": 48, "r": 34, "t": 34, "b": 68},
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(5,10,20,0.62)",
-        font={"family": "Montserrat, sans-serif", "color": "#CBD5E1", "size": 12},
+        font={"family": "Montserrat, sans-serif", "color": "#CBD5E1", "size": 13},
         hovermode="x unified",
         showlegend=False,
     )
@@ -2162,7 +2163,7 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         linecolor="rgba(148,163,184,0.28)",
-        tickfont={"color": "#A5B4FC", "size": 11},
+        tickfont={"color": "#A5B4FC", "size": 12},
     )
     fig.update_yaxes(
         title=f"{parameter}, {meta['unit']}",
@@ -2170,7 +2171,7 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         linecolor="rgba(148,163,184,0.28)",
-        tickfont={"color": "#CBD5E1", "size": 11},
+        tickfont={"color": "#CBD5E1", "size": 12},
     )
     return fig
 
@@ -2627,7 +2628,7 @@ if main_page == "Мониторинг":
 
     if expanded_parameter is None:
         for parameter in PARAMETERS.keys():
-            graph_title_col, graph_action_col = st.columns([6.5, 1.2], vertical_alignment="center")
+            graph_title_col, graph_action_col = st.columns([7.2, 1.0], vertical_alignment="center")
             with graph_title_col:
                 st.markdown(
                     f'<div class="graph-section-title">{html.escape(PARAMETERS[parameter]["description"])} · {PARAMETERS[parameter]["symbol"]}</div>',
@@ -2635,7 +2636,7 @@ if main_page == "Мониторинг":
                 )
             with graph_action_col:
                 if st.button(
-                    "Подробнее · история",
+                    "История · подробнее",
                     key=f"open_detail_{parameter}",
                     width="stretch",
                     help="Открыть подробную историю, статистику и список отклонений этого параметра.",
@@ -2759,85 +2760,34 @@ if main_page == "Мониторинг":
                 on_click=navigate_to_archive_history,
             )
 
-    st.markdown('<div class="section-heading" style="margin-top:1.45rem;">Состояние системы и действия</div>', unsafe_allow_html=True)
-    status_col, action_col = st.columns([1.12, 1.0], gap="large")
-    with status_col:
-        st.markdown('<div class="section-heading">Статус ИИ-анализа</div>', unsafe_allow_html=True)
-        if st.session_state.emergency or latest_exceeded:
-            if latest_critical or st.session_state.emergency:
-                st.markdown(
-                    """
-                    <div class="emergency-alert">
-                        <strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ В ТЕКУЩИХ ПОКАЗАНИЯХ</strong>
-                        <p>Ниже перечислены конкретные параметры, значения и пороги.</p>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.warning("Есть предупредительные отклонения. Конкретные значения и границы указаны ниже.")
-            if latest_exceeded:
-                for item in latest_exceeded:
-                    st.markdown(
-                        f"**{item['Параметр']} — {item['Статус']}: {item['Значение']}** — порог: {item['Порог интерфейса']}. {item['Пояснение']}"
-                    )
-            else:
-                st.caption("Сценарий аварии включён вручную, но крайняя точка не вышла за перечисленные пороги.")
-            st.caption("Данные синтетические; это не срабатывание промышленной защиты и не подтверждённый диагноз.")
-        elif ai_class == "аномалия":
-            st.warning("ИИ-модель отметила последнее сочетание параметров как статистически нетипичное, хотя отдельные пороги могут не быть превышены.")
-            st.caption("IsolationForest сравнивает совместное значение тока, напряжения и температуры с синтетическим условно-нормальным профилем.")
-        else:
-            st.success("Показатели находятся в пределах текущего демонстрационного профиля.")
-            st.caption("Последняя точка не классифицирована IsolationForest как аномальная.")
-
-    with action_col:
-        st.markdown('<div class="section-heading">Панель действий</div>', unsafe_allow_html=True)
-        if st.session_state.emergency and not st.session_state.override:
+    st.markdown('<div class="section-heading" style="margin-top:1.45rem;">Статус ИИ-анализа</div>', unsafe_allow_html=True)
+    if st.session_state.emergency or latest_exceeded:
+        if latest_critical or st.session_state.emergency:
             st.markdown(
                 """
-                <div class="glass-card">
-                    <h4>Автоматическая реакция · симуляция</h4>
-                    <p>В рамках концепции система формирует уведомление и рекомендует проверить аварийный участок и доступность резервного маршрута.</p>
-                    <p style="color:#FCA5A5;">Физические выключатели и реальные линии не затрагиваются.</p>
+                <div class="emergency-alert">
+                    <strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ В ТЕКУЩИХ ПОКАЗАНИЯХ</strong>
+                    <p>Ниже перечислены конкретные параметры, значения и пороги.</p>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
-            if st.button("ОТМЕНИТЬ АВТО-ДЕЙСТВИЕ", key="override_action", width="stretch"):
-                st.session_state.override = True
-                add_event(st.session_state.facility, "Автоматический сценарий приостановлен", "Информация", "—", "Пользователь включил безопасный демонстрационный режим.")
-                st.rerun()
-        elif st.session_state.override:
-            st.info("Режим: Безопасный минимум")
-            st.markdown(
-                '<div class="glass-card"><p>Автоматический сценарий приостановлен пользователем. Учебные значения продолжают отображаться.</p></div>',
-                unsafe_allow_html=True,
-            )
-            if st.button("Снять блокировку", key="release_override", width="stretch"):
-                st.session_state.override = False
-                add_event(st.session_state.facility, "Блокировка сценария снята", "Информация", "—", "Пользователь вернул демонстрационный сценарий в исходный режим управления.")
-                st.rerun()
         else:
-            st.markdown(
-                '<div class="glass-card"><h4>Ожидание события</h4><p>Система отображает текущий условный профиль и ожидает новых точек данных или запуска аварийного сценария.</p></div>',
-                unsafe_allow_html=True,
-            )
-
-    st.markdown('<div class="section-heading" style="margin-top:1.4rem;">Архитектура обработки данных</div>', unsafe_allow_html=True)
-    architecture_columns = st.columns(4, gap="medium")
-    architecture = [
-        ("01 · IoT", "Датчики тока, напряжения, температуры, изоляции и баланса токов."),
-        ("02 · Pipeline", "Передача телеметрии от устройств к серверной части."),
-        ("03 · AI Core", "Анализ параметров, обнаружение аномалий и прогнозирование."),
-        ("04 · UI", "Графики, статусы, журнал событий и рекомендации диспетчеру."),
-    ]
-    for col, (heading, description) in zip(architecture_columns, architecture):
-        with col:
-            st.markdown(
-                f'<div class="glass-card"><h4>{html.escape(heading)}</h4><p>{html.escape(description)}</p></div>',
-                unsafe_allow_html=True,
-            )
+            st.warning("Есть предупредительные отклонения. Конкретные значения и границы указаны ниже.")
+        if latest_exceeded:
+            for item in latest_exceeded:
+                st.markdown(
+                    f"**{item['Параметр']} — {item['Статус']}: {item['Значение']}** — порог: {item['Порог интерфейса']}. {item['Пояснение']}"
+                )
+        else:
+            st.caption("Сценарий аварии включён вручную, но крайняя точка не вышла за перечисленные пороги.")
+        st.caption("Данные синтетические; это не срабатывание промышленной защиты и не подтверждённый диагноз.")
+    elif ai_class == "аномалия":
+        st.warning("ИИ-модель отметила последнее сочетание параметров как статистически нетипичное, хотя отдельные пороги могут не быть превышены.")
+        st.caption("IsolationForest сравнивает совместное значение тока, напряжения и температуры с синтетическим условно-нормальным профилем.")
+    else:
+        st.success("Показатели находятся в пределах текущего демонстрационного профиля.")
+        st.caption("Последняя точка не классифицирована IsolationForest как аномальная.")
 
 
 # =============================================================================
