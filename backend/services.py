@@ -1,38 +1,47 @@
 from __future__ import annotations
 
 import html
+import json
 import sqlite3
+import threading
+import time
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
+import plotly
 import plotly.graph_objects as go
 import streamlit as st
 from sklearn.ensemble import IsolationForest
 
 from config import (
     CURRENT_CRITICAL_A,
+    CURRENT_WARNING_A,
     DB_PATH,
     FACILITIES,
     PARAMETERS,
     TEMPERATURE_CRITICAL_C,
+    TEMPERATURE_WARNING_C,
     VOLTAGE_HIGH_V,
     VOLTAGE_LOW_V,
 )
 
 
 # =============================================================================
-# ФИЗИЧЕСКАЯ МОДЕЛЬ ПОДСТАНЦИИ (ДЕМО-КАЛИБРОВКА)
+# ФИЗИЧЕСКАЯ МОДЕЛЬ ПОДСТАНЦИИ И СЦЕНАРИИ СИМУЛЯЦИИ
 # =============================================================================
 
 LINE_NO_LOAD_VOLTAGE_V = 386.0     # Напряжение холостого хода, В
 LINE_IMPEDANCE_OHM = 0.4           # Эквивалентное сопротивление линии, Ом
 BASE_THERMAL_TEMP_C = 46.0         # Базовая температура (среда + потери ХХ), °C
 JOULE_HEATING_COEFF = 0.062        # Коэффициент нагрева Джоуля–Ленца, °C/А²
-THERMAL_INERTIA_ALPHA = 0.45       # Скорость теплового отклика (0..1)
+THERMAL_INERTIA_ALPHA = 0.45       # Скорость теплового отклика в БД (0..1)
 TELEMETRY_MODEL_VERSION = "physics_v2"
+LIVE_TICK_SECONDS = 2.0
 
 ML_FEATURE_COLUMNS = [
     "Ток",
@@ -43,6 +52,15 @@ ML_FEATURE_COLUMNS = [
     "Лямбда_I",
     "Лямбда_T",
 ]
+
+SCENARIOS: dict[str, str] = {
+    "normal": "Штатный режим",
+    "overload": "Перегрузка линии",
+    "overheat": "Локальный перегрев",
+    "leakage": "Утечка / пробой",
+    "voltage_fault": "Сбой напряжения",
+    "manual": "Ручной ввод",
+}
 
 
 def expected_voltage_v(current_a: float | pd.Series | np.ndarray) -> float | pd.Series | np.ndarray:
@@ -134,6 +152,452 @@ def _generate_physical_series(
     return current, voltage, temperature
 
 
+def create_scenario_state(mode: str = "normal", seed: int | None = None) -> dict[str, Any]:
+    """Создает параметры живого сценария со случайным характером развития."""
+    if seed is None:
+        seed = int(time.time_ns() % 1_000_000_000)
+    rng = np.random.default_rng(seed)
+
+    profile_map = {
+        "normal": "steady",
+        "manual": "manual_target",
+        "overload": str(rng.choice(["slow_ramp", "step_surge", "wave_peak"])),
+        "overheat": str(rng.choice(["creeping", "step_fault"])),
+        "leakage": str(rng.choice(["intermittent", "escalating"])),
+        "voltage_fault": str(rng.choice(["sag", "swell", "oscillation"])),
+    }
+
+    profile = profile_map.get(mode, "steady")
+    labels = {
+        "steady": "плавная стабилизация",
+        "manual_target": "плавное следование за уставками",
+        "slow_ramp": "плавный разгон",
+        "step_surge": "ступенчатый скачок",
+        "wave_peak": "пульсирующая перегрузка",
+        "creeping": "медленный дрейф нагрева",
+        "step_fault": "резкий перегрев узла",
+        "intermittent": "импульсные пробои",
+        "escalating": "нарастающая утечка",
+        "sag": "глубокая просадка",
+        "swell": "перенапряжение",
+        "oscillation": "раскачка сети",
+    }
+
+    return {
+        "mode": mode,
+        "title": SCENARIOS.get(mode, mode),
+        "profile": profile,
+        "profile_label": labels.get(profile, profile),
+        "tick": 0,
+        "seed": seed,
+        "ramp_steps": int(rng.integers(9, 18)),
+        "peak_delta_i": float(rng.uniform(22.0, 34.0)),
+        "peak_heat": float(rng.uniform(36.0, 56.0)),
+        "heat_rate": float(rng.uniform(1.8, 3.6)),
+        "voltage_delta": float(rng.uniform(24.0, 35.0)),
+        "spike_prob": float(rng.uniform(0.35, 0.65)),
+    }
+
+
+def step_monitoring_data(
+    df: pd.DataFrame,
+    scenario_state: dict[str, Any],
+    facility: str,
+    manual_targets: dict[str, float] | None = None,
+) -> pd.DataFrame:
+    """Генерирует следующий шаг лайв-телеметрии с физикой и сохраняет его в SQLite."""
+    work = df.copy()
+    last = work.iloc[-1]
+    prev_i = float(last["Ток"])
+    prev_u = float(last["Напряжение"])
+    prev_t = float(last["Температура"])
+    prev_ts = pd.Timestamp(last["Время"])
+
+    now_ts = pd.Timestamp.now().floor("s")
+    next_ts = max(now_ts, prev_ts + pd.Timedelta(seconds=1))
+
+    tick = int(scenario_state.get("tick", 0)) + 1
+    scenario_state["tick"] = tick
+    rng = np.random.default_rng(int(scenario_state.get("seed", 42)) + tick * 7919)
+
+    mode = scenario_state.get("mode", "normal")
+    profile = scenario_state.get("profile", "steady")
+
+    if mode == "manual" and manual_targets is not None:
+        t_i = float(manual_targets.get("current", 15.0))
+        t_u = float(manual_targets.get("voltage", 380.0))
+        t_t = float(manual_targets.get("temperature", 60.0))
+        new_i = float(np.clip(prev_i + 0.28 * (t_i - prev_i) + rng.normal(0.0, 0.35), 0.0, 100.0))
+        new_u = float(np.clip(prev_u + 0.32 * (t_u - prev_u) + rng.normal(0.0, 0.75), 300.0, 450.0))
+        new_t = float(np.clip(prev_t + 0.24 * (t_t - prev_t) + rng.normal(0.0, 0.35), 0.0, 150.0))
+    else:
+        ramp_steps = max(4, int(scenario_state.get("ramp_steps", 12)))
+        progress = min(1.0, tick / ramp_steps)
+
+        target_i = 15.0 + 1.8 * np.sin(tick * 0.16)
+        i_inertia = 0.42
+        i_noise = 0.85
+        extra_heat = 0.0
+        extra_u = 0.0
+        u_noise = 2.0
+        thermal_alpha = 0.30
+
+        if mode == "overload":
+            peak_di = float(scenario_state.get("peak_delta_i", 28.0))
+            if profile == "slow_ramp":
+                target_i = 15.0 + progress * peak_di
+                i_inertia = 0.32
+            elif profile == "step_surge":
+                if tick < 3:
+                    target_i = 18.0
+                elif tick < 7:
+                    target_i = 28.0 + rng.uniform(-1.5, 2.5)
+                    i_inertia = 0.65
+                else:
+                    target_i = 15.0 + peak_di
+                    i_inertia = 0.72
+            else:
+                target_i = 15.0 + progress * peak_di + 5.0 * np.sin(tick * 0.95)
+                i_inertia = 0.48
+            thermal_alpha = 0.24
+
+        elif mode == "overheat":
+            peak_heat = float(scenario_state.get("peak_heat", 46.0))
+            heat_rate = float(scenario_state.get("heat_rate", 2.5))
+            if profile == "creeping":
+                extra_heat = min(peak_heat, tick * heat_rate)
+                thermal_alpha = 0.28
+            else:
+                burst = 1.0 if tick >= 3 else 0.3
+                extra_heat = min(peak_heat + 10.0, tick * heat_rate * 1.45 * burst)
+                thermal_alpha = 0.40
+
+        elif mode == "leakage":
+            spike_prob = float(scenario_state.get("spike_prob", 0.45))
+            if profile == "intermittent":
+                base_leak = min(14.0, tick * 0.75)
+                spike = rng.uniform(11.0, 26.0) if rng.random() < spike_prob else 0.0
+                target_i = 15.0 + base_leak + spike
+                i_inertia = 0.78
+                i_noise = 1.8
+                extra_u = -0.35 * spike
+                u_noise = 4.5
+            else:
+                target_i = 15.0 + min(30.0, tick * 1.55) + rng.normal(0.0, 2.8)
+                i_inertia = 0.58
+                i_noise = 2.4
+                extra_u = -min(16.0, tick * 0.8)
+                u_noise = 4.0
+            thermal_alpha = 0.26
+
+        elif mode == "voltage_fault":
+            v_delta = float(scenario_state.get("voltage_delta", 28.0))
+            if profile == "sag":
+                extra_u = -progress * v_delta
+                u_noise = 3.2
+            elif profile == "swell":
+                extra_u = progress * (v_delta * 0.9)
+                u_noise = 3.2
+            else:
+                extra_u = (0.4 + 0.6 * progress) * v_delta * np.sin(tick * 1.15)
+                u_noise = 5.5
+
+        new_i = float(np.clip(prev_i + i_inertia * (target_i - prev_i) + rng.normal(0.0, i_noise), 2.0, 95.0))
+        new_u = float(np.clip(expected_voltage_v(new_i) + extra_u + rng.normal(0.0, u_noise), 305.0, 445.0))
+
+        t_eq = float(expected_temperature_c(new_i)) + extra_heat
+        new_t = float(np.clip(prev_t + thermal_alpha * (t_eq - prev_t) + rng.normal(0.0, 0.55), 18.0, 145.0))
+
+    new_row = pd.DataFrame(
+        [{"Время": next_ts, "Ток": new_i, "Напряжение": new_u, "Температура": new_t}]
+    )
+    updated = pd.concat([work, new_row], ignore_index=True).tail(100).reset_index(drop=True)
+    append_measurement(facility, updated.iloc[-1])
+    return updated
+
+
+def evaluate_system_status_with_model(data: pd.DataFrame, model: IsolationForest) -> dict[str, Any]:
+    """Комплексная оценка состояния с переданной моделью (безопасно для фонового потока)."""
+    features = build_ml_features(data).tail(1)
+    prediction = int(model.predict(features)[0])
+    ai_score = float(model.decision_function(features)[0])
+    ai_class = "аномалия" if prediction == -1 else "норма"
+
+    physics = compute_latest_physics(data)
+    latest = data.iloc[-1]
+
+    i_val = float(latest["Ток"])
+    u_val = float(latest["Напряжение"])
+    t_val = float(latest["Температура"])
+
+    critical_reasons: list[str] = []
+    warning_reasons: list[str] = []
+
+    if i_val > CURRENT_CRITICAL_A:
+        critical_reasons.append(f"Ток нагрузки {i_val:.1f} А превысил критический предел (> {CURRENT_CRITICAL_A:.0f} А).")
+    elif i_val > CURRENT_WARNING_A or i_val < 5.0:
+        warning_reasons.append(f"Ток нагрузки {i_val:.1f} А вышел за штатный диапазон (10–20 А).")
+
+    if t_val >= TEMPERATURE_CRITICAL_C:
+        critical_reasons.append(f"Температура узла {t_val:.1f} °C достигла критического уровня (≥ {TEMPERATURE_CRITICAL_C:.0f} °C).")
+    elif t_val > TEMPERATURE_WARNING_C:
+        warning_reasons.append(f"Температура {t_val:.1f} °C вошла в зону повышенного нагрева (> {TEMPERATURE_WARNING_C:.0f} °C).")
+
+    if u_val < 355.0 or u_val > 405.0:
+        critical_reasons.append(f"Напряжение сети {u_val:.1f} В в критической зоне (< 355 В или > 405 В).")
+    elif u_val < VOLTAGE_LOW_V or u_val > VOLTAGE_HIGH_V:
+        warning_reasons.append(f"Отклонение напряжения {u_val:.1f} В от нормы (370–390 В).")
+
+    if abs(physics["thermal_residual"]) > 10.0:
+        warning_reasons.append(
+            f"Избыточный нагрев не по току: факт {t_val:.1f} °C при ожидаемой {physics['t_expected']:.1f} °C "
+            f"(невязка ΔT = {physics['thermal_residual']:+.1f} °C)."
+        )
+
+    if abs(physics["lambda_i"]) > 4.0:
+        warning_reasons.append(f"Резкий скачок динамики тока (λ_I = {physics['lambda_i']:+.2f} А/шаг).")
+
+    if abs(physics["lambda_t"]) > 2.2:
+        warning_reasons.append(f"Ускоренный темп нагрева (λ_T = {physics['lambda_t']:+.2f} °C/шаг).")
+
+    if ai_class == "аномалия":
+        warning_reasons.append(f"AI Core (IsolationForest) классифицировал точку как аномальную (score {ai_score:.3f}).")
+
+    if critical_reasons:
+        level = "critical"
+        reasons = critical_reasons + warning_reasons
+        recommendation = "Немедленно переключить нагрузку на резервный ввод и направить дежурную бригаду для осмотра."
+    elif warning_reasons:
+        level = "warning"
+        reasons = warning_reasons
+        recommendation = "Раннее предупреждение: проверить тепловой контакт, изоляцию и динамику тренда до перехода в аварию."
+    else:
+        level = "normal"
+        reasons = ["Параметры, физическая модель (Джоуль–Ленц / закон Ома) и динамика в норме."]
+        recommendation = "Продолжать штатный мониторинг."
+
+    return {
+        "level": level,
+        "ai_class": ai_class,
+        "ai_score": ai_score,
+        "physics": physics,
+        "reasons": reasons,
+        "recommendation": recommendation,
+    }
+
+
+# =============================================================================
+# ЛОКАЛЬНЫЙ JSON-СЕРВЕР И ФОНОВЫЙ ДВИЖОК ЛАЙВ-ТЕЛЕМЕТРИИ
+# =============================================================================
+
+class _TelemetryHTTPHandler(BaseHTTPRequestHandler):
+    engine_ref: "LiveTelemetryEngine"
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.split("?")[0] != "/telemetry":
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        payload = self.engine_ref.get_chart_json_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+
+class LiveTelemetryEngine:
+    """Фоновый генератор телеметрии + мини-сервер JSON для графиков без мерцания."""
+
+    def __init__(self, facility: str = FACILITIES[0]) -> None:
+        self._lock = threading.Lock()
+        self.facility = facility
+        self.live_enabled = True
+        self.scenario_state = create_scenario_state("normal")
+        self.manual_targets = {"current": 15.0, "voltage": 380.0, "temperature": 60.0}
+        self.last_status_level = "normal"
+        self.override = False
+        self.api_port = 0
+        facility_index = FACILITIES.index(facility) if facility in FACILITIES else 0
+        self.data = create_monitoring_data(emergency=False, seed=20261125 + facility_index * 101)
+        self._model = train_anomaly_model(facility=facility)
+        self.status = evaluate_system_status_with_model(self.data, self._model)
+        self._started = False
+
+    def start(self) -> None:
+        with self._lock:
+            if self._started:
+                return
+            self._started = True
+            self._start_http_server()
+            worker = threading.Thread(target=self._run_loop, name="LiveTelemetryWorker", daemon=True)
+            worker.start()
+
+    def _start_http_server(self) -> None:
+        parent = self
+
+        class Handler(_TelemetryHTTPHandler):
+            engine_ref = parent
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        self.api_port = int(server.server_address[1])
+        http_thread = threading.Thread(target=server.serve_forever, name="TelemetryJSONServer", daemon=True)
+        http_thread.start()
+
+    def _run_loop(self) -> None:
+        while True:
+            time.sleep(LIVE_TICK_SECONDS)
+            try:
+                with self._lock:
+                    if self.live_enabled:
+                        self._step_locked()
+            except Exception:
+                pass
+
+    def _step_locked(self) -> None:
+        self.data = step_monitoring_data(
+            self.data,
+            self.scenario_state,
+            self.facility,
+            manual_targets=self.manual_targets,
+        )
+        self.status = evaluate_system_status_with_model(self.data, self._model)
+        self._log_transition_locked(self.status)
+
+    def _log_transition_locked(self, status: dict[str, Any]) -> None:
+        level = status["level"]
+        prev_level = self.last_status_level
+        if level == prev_level:
+            return
+
+        if level == "warning" and prev_level == "normal":
+            add_event(
+                self.facility,
+                "Раннее предупреждение ИИ",
+                "Предупреждение",
+                "I / U / T / ΔT / λ",
+                status["reasons"][0],
+            )
+        elif level == "critical":
+            add_event(
+                self.facility,
+                "Критическая тревога",
+                "Критический",
+                "I / U / T",
+                status["reasons"][0],
+            )
+        elif level == "normal" and prev_level in ("warning", "critical"):
+            add_event(
+                self.facility,
+                "Возврат в штатный режим",
+                "Информация",
+                "—",
+                "Параметры, физическая модель и динамика стабилизировались.",
+            )
+        self.last_status_level = level
+
+    def get_chart_json_bytes(self) -> bytes:
+        with self._lock:
+            df = self.data
+            payload = {
+                "timestamps": [pd.Timestamp(ts).strftime("%Y-%m-%d %H:%M:%S") for ts in df["Время"]],
+                "series": {
+                    "Ток": [round(float(v), 2) for v in df["Ток"]],
+                    "Напряжение": [round(float(v), 2) for v in df["Напряжение"]],
+                    "Температура": [round(float(v), 2) for v in df["Температура"]],
+                },
+            }
+        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    def step_once(self) -> None:
+        with self._lock:
+            self._step_locked()
+
+    def set_live_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self.live_enabled = bool(enabled)
+
+    def set_override(self, override: bool) -> None:
+        with self._lock:
+            self.override = bool(override)
+
+    def set_facility(self, facility: str) -> None:
+        with self._lock:
+            if facility != self.facility:
+                self.facility = facility
+                self._model = train_anomaly_model(facility=facility)
+                facility_index = FACILITIES.index(facility) if facility in FACILITIES else 0
+                self.data = create_monitoring_data(emergency=False, seed=20261125 + facility_index * 101)
+                self.status = evaluate_system_status_with_model(self.data, self._model)
+
+    def set_scenario(self, mode: str) -> dict[str, Any]:
+        with self._lock:
+            self.scenario_state = create_scenario_state(mode)
+            self.override = False
+            sc = dict(self.scenario_state)
+            severity = "Информация" if mode == "normal" else "Предупреждение"
+            add_event(
+                self.facility,
+                f"Запущен сценарий: {sc['title']}",
+                severity,
+                "I / U / T",
+                f"Характер развития: {sc['profile_label']}.",
+            )
+            if self.live_enabled:
+                self._step_locked()
+            return sc
+
+    def set_manual_targets(self, current_a: float, voltage_v: float, temperature_c: float) -> None:
+        with self._lock:
+            self.manual_targets = {
+                "current": float(current_a),
+                "voltage": float(voltage_v),
+                "temperature": float(temperature_c),
+            }
+
+    def retrain_model(self) -> None:
+        with self._lock:
+            self._model = train_anomaly_model(facility=self.facility)
+            self.status = evaluate_system_status_with_model(self.data, self._model)
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "data": self.data.copy(),
+                "scenario_state": dict(self.scenario_state),
+                "status": self.status,
+                "live_enabled": self.live_enabled,
+                "override": self.override,
+                "manual_targets": dict(self.manual_targets),
+                "api_port": self.api_port,
+            }
+
+
+@st.cache_resource(show_spinner=False)
+def get_live_engine() -> LiveTelemetryEngine:
+    initialize_database()
+    engine = LiveTelemetryEngine(FACILITIES[0])
+    engine.start()
+    return engine
+
+
+@st.cache_resource(show_spinner=False)
+def get_plotly_js_bundle() -> str:
+    """Читает локальный plotly.min.js из пакета plotly для работы без интернета."""
+    pkg_js = Path(plotly.__file__).resolve().parent / "package_data" / "plotly.min.js"
+    if pkg_js.exists():
+        return pkg_js.read_text(encoding="utf-8")
+    return ""
+
+
 # =============================================================================
 # SQLITE: ИСТОРИЯ ТЕЛЕМЕТРИИ, СОБЫТИЙ, РЕМОНТОВ И ОБОРУДОВАНИЯ
 # =============================================================================
@@ -164,8 +628,9 @@ def timestamp_text(value: datetime | pd.Timestamp | date) -> str:
 
 
 def initialize_database() -> None:
-    """Создает локальную БД, заполняет год согласованных данных и архивирует старое."""
+    """Создает локальную БД, включает WAL, заполняет год согласованных данных и архивирует старое."""
     with db_session() as connection:
+        connection.execute("PRAGMA journal_mode=WAL;")
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS db_meta (
@@ -231,7 +696,6 @@ def initialize_database() -> None:
             """
         )
 
-        # Оставляем только ферму «Рассвет».
         for table in ("telemetry", "telemetry_archive", "events", "repairs", "equipment"):
             connection.execute(
                 f"DELETE FROM {table} WHERE facility != ?",
@@ -244,7 +708,6 @@ def initialize_database() -> None:
         current_version = meta_row[0] if meta_row else None
         total_rows = connection.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0]
 
-        # Если БД пустая или от старой (нефизичной) версии — пересоздаём только телеметрию.
         if total_rows == 0 or current_version != TELEMETRY_MODEL_VERSION:
             connection.execute("DELETE FROM telemetry")
             connection.execute("DELETE FROM telemetry_archive")
@@ -262,10 +725,6 @@ def initialize_database() -> None:
                     step_hours=1.0,
                 )
 
-                # Три учебных диагностических эпизода в истории:
-                # 1) локальный перегрев при нормальном токе (поймает тепловая невязка и лямбда T)
-                # 2) резкий скачок нагрузки + просадка напряжения + нагрев
-                # 3) просадка напряжения сети
                 episode_specs = [
                     (1150 + facility_index * 37, 5, 1.5, 22.0, -3.0),
                     (3900 + facility_index * 29, 4, 24.0, 32.0, -14.0),
@@ -328,7 +787,6 @@ def initialize_database() -> None:
                 (TELEMETRY_MODEL_VERSION,),
             )
 
-        # В оперативной таблице остаются последние 365 дней; старые записи переносятся в архив.
         cutoff = timestamp_text(datetime.now() - timedelta(days=365))
         connection.execute(
             """INSERT OR IGNORE INTO telemetry_archive
@@ -517,19 +975,18 @@ def insert_equipment(
 # =============================================================================
 
 def create_monitoring_data(emergency: bool, seed: int) -> pd.DataFrame:
-    """Создает 100 учебных точек телеметрии с минутным шагом и реальной физикой."""
+    """Создает стартовые 100 точек телеметрии с физически согласованными параметрами."""
     rng = np.random.default_rng(seed)
-    timestamps = pd.date_range(end=pd.Timestamp.now().floor("s"), periods=100, freq="min")
+    timestamps = pd.date_range(end=pd.Timestamp.now().floor("s"), periods=100, freq="2s")
 
     current, voltage, temperature = _generate_physical_series(
         length=100,
         rng=rng,
         phase=0.0,
-        step_hours=1.0 / 60.0,
+        step_hours=2.0 / 3600.0,
     )
 
     if emergency:
-        # Аварийный разгон тока на последних 10 точках, просадка напряжения и инерционный разогрев
         current[-10:] = rng.normal(loc=45.0, scale=3.5, size=10)
         voltage[-10:] = expected_voltage_v(current[-10:]) + rng.normal(0.0, 2.5, size=10)
         for idx in range(90, 100):
@@ -586,14 +1043,6 @@ def get_ai_model(facility: str = FACILITIES[0]) -> IsolationForest:
     return train_anomaly_model(facility=facility)
 
 
-def classify_last_point(data: pd.DataFrame, facility: str = FACILITIES[0]) -> tuple[str, float]:
-    model = get_ai_model(facility)
-    features = build_ml_features(data).tail(1)
-    prediction = int(model.predict(features)[0])
-    score = float(model.decision_function(features)[0])
-    return ("аномалия" if prediction == -1 else "норма", score)
-
-
 def classify_simulator_point(
     current_a: float,
     voltage_v: float,
@@ -622,7 +1071,7 @@ def is_parameter_anomaly(data: pd.DataFrame, parameter: str) -> pd.Series:
 
 
 # =============================================================================
-# ГРАФИКИ И HTML-ТАБЛИЦЫ
+# ГРАФИКИ ИСТОРИИ (ДЛЯ АРХИВА) И HTML-ТАБЛИЦЫ
 # =============================================================================
 
 def add_reference_zones(fig: go.Figure, parameter: str) -> None:
@@ -651,63 +1100,12 @@ def add_reference_zones(fig: go.Figure, parameter: str) -> None:
         fig.add_hline(y=90, line_dash="dash", line_color="#FF8C00", opacity=0.95)
 
 
-def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
-    meta = PARAMETERS[parameter]
-    fig = go.Figure()
-    fig.add_trace(
-        go.Scatter(
-            x=data["Время"],
-            y=data[parameter],
-            mode="lines+markers",
-            name=f"{parameter}, {meta['unit']}",
-            line={"color": meta["color"], "width": 2.7},
-            marker={"size": 6, "color": meta["color"], "opacity": 0.82, "line": {"width": 0.6, "color": "#F8FAFC"}},
-            hovertemplate="%{x|%d.%m.%Y %H:%M:%S}<br>"
-            + f"{parameter}: %{{y:.2f}} {meta['unit']}<extra></extra>",
-        )
-    )
-    average = float(data[parameter].mean())
-    fig.add_hline(
-        y=average,
-        line_dash="dash",
-        line_color="#FF8C00",
-        line_width=1.5,
-        annotation_text=f"Среднее {average:.1f} {meta['unit']}",
-        annotation_position="top left",
-        annotation_font_color="#FFB454",
-        annotation_font_size=9,
-    )
-    add_reference_zones(fig, parameter)
-    fig.update_layout(
-        title={"text": meta["description"], "x": 0.035, "xanchor": "left", "font": {"size": 14, "color": "#F8FAFC"}},
-        height=355,
-        margin={"l": 16, "r": 13, "t": 53, "b": 45},
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(5,10,20,0.62)",
-        font={"family": "Montserrat, sans-serif", "color": "#CBD5E1", "size": 10},
-        hovermode="x unified",
-        showlegend=False,
-    )
-    fig.update_xaxes(
-        title="Дата и время",
-        tickformat="%H:%M\n%d.%m",
-        showgrid=True,
-        gridcolor="rgba(148,163,184,0.13)",
-        linecolor="rgba(148,163,184,0.28)",
-        tickfont={"color": "#A5B4FC", "size": 9},
-    )
-    fig.update_yaxes(
-        title=f"{parameter}, {meta['unit']}",
-        range=meta["range"],
-        showgrid=True,
-        gridcolor="rgba(148,163,184,0.13)",
-        linecolor="rgba(148,163,184,0.28)",
-        tickfont={"color": "#CBD5E1", "size": 9},
-    )
-    return fig
-
-
-def make_history_chart(data: pd.DataFrame, parameter: str, title_suffix: str = "") -> go.Figure:
+def make_history_chart(
+    data: pd.DataFrame,
+    parameter: str,
+    title_suffix: str = "",
+    uirevision_key: str | None = None,
+) -> go.Figure:
     meta = PARAMETERS[parameter]
     fig = go.Figure()
     if data.empty:
@@ -729,7 +1127,7 @@ def make_history_chart(data: pd.DataFrame, parameter: str, title_suffix: str = "
             line={"color": meta["color"], "width": 2.2},
             fill="tozeroy",
             fillcolor="rgba(0,240,255,0.035)" if parameter == "Ток" else "rgba(79,70,229,0.045)",
-            hovertemplate="%{x|%d.%m.%Y %H:%M}<br>"
+            hovertemplate="%{x|%d.%m.%Y %H:%M:%S}<br>"
             + f"{parameter}: %{{y:.2f}} {meta['unit']}<extra></extra>",
         )
     )
@@ -755,7 +1153,7 @@ def make_history_chart(data: pd.DataFrame, parameter: str, title_suffix: str = "
                 mode="markers",
                 name="Аномальные точки",
                 marker={"color": "#FF8C00", "size": 6, "symbol": "circle-open", "line": {"width": 1.6}},
-                hovertemplate="Отклонение<br>%{x|%d.%m.%Y %H:%M}<br>%{y:.2f} " + meta["unit"] + "<extra></extra>",
+                hovertemplate="Отклонение<br>%{x|%d.%m.%Y %H:%M:%S}<br>%{y:.2f} " + meta["unit"] + "<extra></extra>",
             )
         )
 
@@ -774,6 +1172,7 @@ def make_history_chart(data: pd.DataFrame, parameter: str, title_suffix: str = "
         hovermode="x unified",
         showlegend=True,
         legend={"orientation": "h", "y": 1.08, "x": 1, "xanchor": "right", "font": {"size": 10}},
+        uirevision=uirevision_key or f"history_{parameter}",
     )
     fig.update_xaxes(
         title="Дата и время измерения",

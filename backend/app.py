@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from config import (
     APP_TITLE,
@@ -25,19 +26,12 @@ from config import (
 from panorama_tour import render_panorama_page
 from services import (
     add_event,
-    append_measurement,
-    classify_last_point,
     classify_simulator_point,
-    compute_latest_physics,
-    create_monitoring_data,
-    get_ai_model,
-    initialize_database,
-    insert_equipment,
-    insert_repair,
+    get_live_engine,
+    get_plotly_js_bundle,
     is_parameter_anomaly,
     make_history_chart,
     make_html_table,
-    make_overview_chart,
     read_equipment,
     read_events,
     read_repairs,
@@ -47,7 +41,7 @@ from services import (
 
 
 # =============================================================================
-# 1. НАСТРОЙКИ СТРАНИЦЫ, СТИЛИ, БД И СОСТОЯНИЕ СЕССИИ
+# 1. НАСТРОЙКИ СТРАНИЦЫ, СТИЛИ И ФОНОВЫЙ ДВИЖОК
 # =============================================================================
 
 st.set_page_config(
@@ -62,43 +56,34 @@ st.set_page_config(
 
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-initialize_database()
+st.markdown(
+    """
+    <style>
+    html body [data-stale="true"],
+    html body div[data-stale="true"],
+    html body [data-testid="stVerticalBlock"][data-stale="true"],
+    html body .element-container[data-stale="true"] {
+        opacity: 1 !important;
+        transition: none !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+engine = get_live_engine()
 
 
 def initialize_session_state() -> None:
     defaults = {
-        "emergency": False,
-        "override": False,
         "facility": FACILITIES[0],
-        "monitoring_data": None,
-        "monitoring_cache_key": None,
-        "monitor_seed": 20261125,
-        "expanded_parameter": None,
-        "detail_parameter_choice": "Ток",
-        "detail_period_mode": "Неделя",
         "main_page": "Мониторинг",
         "archive_section": "История измерений",
-        "ignore_next_chart_selection": None,
-        "chart_reset_token": 0,
         "simulator_result": None,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
-
-
-def get_monitoring_data() -> pd.DataFrame:
-    cache_key = (
-        bool(st.session_state.emergency),
-        st.session_state.facility,
-        int(st.session_state.monitor_seed),
-    )
-    if st.session_state.monitoring_cache_key != cache_key or st.session_state.monitoring_data is None:
-        facility_index = FACILITIES.index(st.session_state.facility)
-        seed = int(st.session_state.monitor_seed + facility_index * 101 + int(st.session_state.emergency))
-        st.session_state.monitoring_data = create_monitoring_data(bool(st.session_state.emergency), seed)
-        st.session_state.monitoring_cache_key = cache_key
-    return st.session_state.monitoring_data.copy()
 
 
 initialize_session_state()
@@ -114,14 +99,15 @@ def show_menu_dialog() -> None:
         """
         <div class="reference-section">
             <h4>Разделы платформы</h4>
-            <p><strong>Мониторинг</strong> — текущие измерения тока, напряжения и температуры, графики и анализ аномалий.</p>
-            <p><strong>Симулятор</strong> — проверка выбранных параметров с помощью демонстрационной модели ИИ.</p>
+            <p><strong>Мониторинг</strong> — фоновая лайв-генерация, сценарии сбоев, ручной ввод уставок и 3-уровневое предупреждение AI Core.</p>
+            <p><strong>Симулятор</strong> — устаревшая вкладка точечной проверки параметров (функционал перенесён в «Мониторинг»).</p>
+            <p><strong>3D-осмотр</strong> — интерактивная панорама подстанции с последними показаниями из БД.</p>
             <p><strong>Архив и обслуживание</strong> — история измерений, ремонтных работ, оборудования и событий.</p>
             <p><strong>Документация</strong> — системные требования, роли пользователей, термины и правила платформы.</p>
         </div>
         <div class="reference-section">
             <h4>Логика архитектуры</h4>
-            <p>Сбор данных IoT → передача данных Pipeline → обработка AI Core → интерфейс диспетчера UI.</p>
+            <p>Фоновый поток IoT → SQLite WAL Pipeline → AI Core (IsolationForest + физика + λ) → UI диспетчера.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -287,13 +273,6 @@ def show_glossary_dialog() -> None:
 # 3. ВЕРХНЯЯ ПАНЕЛЬ И НАВИГАЦИЯ
 # =============================================================================
 
-def navigate_to_archive_history() -> None:
-    """Переключает основной раздел и сразу открывает историю измерений."""
-    st.session_state.main_page = "Архив и обслуживание"
-    st.session_state.archive_section = "История измерений"
-    st.session_state.expanded_parameter = None
-
-
 nav_left, nav_center, nav_right = st.columns([1.25, 5.5, 1.4], vertical_alignment="center")
 with nav_left:
     if st.button("☰  Меню", key="open_main_menu", width="stretch"):
@@ -309,7 +288,7 @@ with nav_right:
         show_author_dialog()
 
 st.markdown(
-    '<div style="text-align:center;margin:-0.1rem 0 1.0rem;"><span class="status-pill"><span class="status-dot"></span> ДЕМОНСТРАЦИОННАЯ СРЕДА · ДАННЫЕ СИМУЛИРУЮТСЯ</span></div>',
+    '<div style="text-align:center;margin:-0.1rem 0 1.0rem;"><span class="status-pill"><span class="status-dot"></span> ДЕМОНСТРАЦИОННАЯ СРЕДА · ФОНОВАЯ СИМУЛЯЦИЯ С ЗАПИСЬЮ В БД</span></div>',
     unsafe_allow_html=True,
 )
 
@@ -323,12 +302,540 @@ main_page = st.radio(
 
 
 # =============================================================================
-# 4. ВКЛАДКА «МОНИТОРИНГ»
+# 4. ЖИВЫЕ ГРАФИКИ БЕЗ МЕРЦАНИЯ (PLOTLY.JS + ЛОКАЛЬНЫЙ JSON-ПОТОК)
+# =============================================================================
+
+def _render_live_charts_panel(api_port: int) -> None:
+    """Статичный блок 3 графиков: рендерится 1 раз, обновляется in-place через Plotly.restyle."""
+    plotly_bundle = get_plotly_js_bundle()
+    plotly_script = (
+        f"<script>{plotly_bundle}</script>"
+        if plotly_bundle
+        else '<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>'
+    )
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+{plotly_script}
+<style>
+  * {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: #E5E7EB;
+    overflow: hidden;
+  }}
+  .charts-grid {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    width: 100%;
+    height: 410px;
+  }}
+  .chart-card {{
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    background: rgba(10, 15, 29, 0.88);
+    border: 1px solid rgba(79, 70, 229, 0.55);
+    border-radius: 12px;
+    padding: 10px 10px 6px;
+    height: 100%;
+    min-width: 0;
+  }}
+  .chart-card.is-hidden {{
+    display: none;
+  }}
+  .chart-card.is-expanded {{
+    grid-column: 1 / -1;
+    height: 410px;
+  }}
+  .chart-card:fullscreen {{
+    background: #060B17;
+    padding: 18px 22px;
+    border-radius: 0;
+    border: none;
+  }}
+  .card-header {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 4px 4px;
+    min-height: 28px;
+  }}
+  .card-title-group {{
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+    overflow: hidden;
+  }}
+  .card-title {{
+    font-size: 13px;
+    font-weight: 700;
+    color: #F8FAFC;
+    white-space: nowrap;
+  }}
+  .card-stats {{
+    font-size: 11px;
+    color: #94A3B8;
+    white-space: nowrap;
+  }}
+  .expand-btn {{
+    flex-shrink: 0;
+    width: 28px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 7px;
+    border: 1px solid rgba(0, 240, 255, 0.45);
+    background: rgba(79, 70, 229, 0.22);
+    color: #E2E8F0;
+    font-size: 14px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }}
+  .expand-btn:hover {{
+    border-color: #FF8C00;
+    background: rgba(255, 140, 0, 0.22);
+    color: #FFFFFF;
+  }}
+  .plot-box {{
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+  }}
+</style>
+</head>
+<body>
+<div class="charts-grid" id="chartsGrid">
+  <div class="chart-card" id="card_0">
+    <div class="card-header">
+      <div class="card-title-group">
+        <span class="card-title">Ток нагрузки</span>
+        <span class="card-stats" id="stats_0">ср. —</span>
+      </div>
+      <button class="expand-btn" title="Развернуть график" onclick="toggleExpand(0)">⛶</button>
+    </div>
+    <div id="plot_0" class="plot-box"></div>
+  </div>
+  <div class="chart-card" id="card_1">
+    <div class="card-header">
+      <div class="card-title-group">
+        <span class="card-title">Напряжение сети</span>
+        <span class="card-stats" id="stats_1">ср. —</span>
+      </div>
+      <button class="expand-btn" title="Развернуть график" onclick="toggleExpand(1)">⛶</button>
+    </div>
+    <div id="plot_1" class="plot-box"></div>
+  </div>
+  <div class="chart-card" id="card_2">
+    <div class="card-header">
+      <div class="card-title-group">
+        <span class="card-title">Температура оборудования</span>
+        <span class="card-stats" id="stats_2">ср. —</span>
+      </div>
+      <button class="expand-btn" title="Развернуть график" onclick="toggleExpand(2)">⛶</button>
+    </div>
+    <div id="plot_2" class="plot-box"></div>
+  </div>
+</div>
+
+<script>
+(function() {{
+  const API_URL = "http://127.0.0.1:{api_port}/telemetry";
+
+  const SPECS = [
+    {{
+      key: "Ток",
+      unit: "А",
+      color: "#00F0FF",
+      yRange: [0, 65],
+      shapes: [
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 10, y1: 20, fillcolor: "rgba(79,70,229,0.10)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 20, y1: 40, fillcolor: "rgba(255,140,0,0.09)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 40, y1: 65, fillcolor: "rgba(255,140,0,0.14)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "line", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 10, y1: 10, line: {{ color: "#4F46E5", width: 1, dash: "dot" }} }},
+        {{ type: "line", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 20, y1: 20, line: {{ color: "#4F46E5", width: 1, dash: "dot" }} }},
+        {{ type: "line", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 40, y1: 40, line: {{ color: "#FF8C00", width: 1.3, dash: "dash" }} }}
+      ]
+    }},
+    {{
+      key: "Напряжение",
+      unit: "В",
+      color: "#9B8CFF",
+      yRange: [340, 420],
+      shapes: [
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 370, y1: 390, fillcolor: "rgba(79,70,229,0.11)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 355, y1: 370, fillcolor: "rgba(255,140,0,0.09)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 390, y1: 405, fillcolor: "rgba(255,140,0,0.09)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 340, y1: 355, fillcolor: "rgba(255,140,0,0.14)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 405, y1: 420, fillcolor: "rgba(255,140,0,0.14)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "line", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 370, y1: 370, line: {{ color: "#4F46E5", width: 1, dash: "dot" }} }},
+        {{ type: "line", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 390, y1: 390, line: {{ color: "#4F46E5", width: 1, dash: "dot" }} }},
+        {{ type: "line", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 380, y1: 380, line: {{ color: "#00F0FF", width: 1, dash: "dash" }} }}
+      ]
+    }},
+    {{
+      key: "Температура",
+      unit: "°C",
+      color: "#FFC266",
+      yRange: [30, 130],
+      shapes: [
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 50, y1: 70, fillcolor: "rgba(79,70,229,0.11)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 70, y1: 90, fillcolor: "rgba(255,140,0,0.10)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "rect", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 90, y1: 130, fillcolor: "rgba(255,140,0,0.15)", line: {{ width: 0 }}, layer: "below" }},
+        {{ type: "line", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 50, y1: 50, line: {{ color: "#4F46E5", width: 1, dash: "dot" }} }},
+        {{ type: "line", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 70, y1: 70, line: {{ color: "#4F46E5", width: 1, dash: "dot" }} }},
+        {{ type: "line", xref: "paper", yref: "y", x0: 0, x1: 1, y0: 90, y1: 90, line: {{ color: "#FF8C00", width: 1.3, dash: "dash" }} }}
+      ]
+    }}
+  ];
+
+  let initialized = false;
+  let lastRenderedTs = null;
+  let expandedIdx = null;
+
+  function buildLayout(spec) {{
+    return {{
+      margin: {{ l: 44, r: 10, t: 8, b: 32 }},
+      paper_bgcolor: "rgba(0,0,0,0)",
+      plot_bgcolor: "rgba(5,10,20,0.65)",
+      font: {{ family: "Montserrat, sans-serif", color: "#CBD5E1", size: 10 }},
+      hovermode: "x unified",
+      showlegend: false,
+      shapes: spec.shapes,
+      xaxis: {{
+        tickformat: "%H:%M:%S",
+        nticks: 4,
+        automargin: false,
+        fixedrange: true,
+        showgrid: true,
+        gridcolor: "rgba(148,163,184,0.13)",
+        linecolor: "rgba(148,163,184,0.28)",
+        tickfont: {{ color: "#A5B4FC", size: 9 }}
+      }},
+      yaxis: {{
+        title: {{ text: spec.unit, font: {{ size: 10, color: "#94A3B8" }} }},
+        range: spec.yRange,
+        automargin: false,
+        fixedrange: true,
+        showgrid: true,
+        gridcolor: "rgba(148,163,184,0.13)",
+        linecolor: "rgba(148,163,184,0.28)",
+        tickfont: {{ color: "#CBD5E1", size: 9 }}
+      }}
+    }};
+  }}
+
+  function resizeAllPlots() {{
+    SPECS.forEach((_, idx) => {{
+      const el = document.getElementById("plot_" + idx);
+      if (el && el.offsetParent !== null) {{
+        Plotly.Plots.resize(el);
+      }}
+    }});
+  }}
+
+  window.toggleExpand = async function(idx) {{
+    const card = document.getElementById("card_" + idx);
+    if (document.fullscreenElement === card) {{
+      await document.exitFullscreen();
+      return;
+    }}
+    if (card.requestFullscreen) {{
+      try {{
+        await card.requestFullscreen();
+        setTimeout(() => Plotly.Plots.resize(document.getElementById("plot_" + idx)), 80);
+        return;
+      }} catch (e) {{
+        // Если полноэкранный режим запрещён политикой iframe, разворачиваем внутри сетки
+      }}
+    }}
+    if (expandedIdx === idx) {{
+      expandedIdx = null;
+      SPECS.forEach((_, i) => {{
+        const c = document.getElementById("card_" + i);
+        c.classList.remove("is-expanded", "is-hidden");
+      }});
+    }} else {{
+      expandedIdx = idx;
+      SPECS.forEach((_, i) => {{
+        const c = document.getElementById("card_" + i);
+        if (i === idx) {{
+          c.classList.add("is-expanded");
+          c.classList.remove("is-hidden");
+        }} else {{
+          c.classList.add("is-hidden");
+          c.classList.remove("is-expanded");
+        }}
+      }});
+    }}
+    setTimeout(resizeAllPlots, 50);
+  }};
+
+  document.addEventListener("fullscreenchange", () => {{
+    setTimeout(resizeAllPlots, 80);
+  }});
+  window.addEventListener("resize", resizeAllPlots);
+
+  async function refreshCharts() {{
+    try {{
+      const resp = await fetch(API_URL, {{ cache: "no-store" }});
+      if (!resp.ok) return;
+      const payload = await resp.json();
+      const ts = payload.timestamps;
+      if (!ts || !ts.length) return;
+
+      const newestTs = ts[ts.length - 1];
+      if (initialized && newestTs === lastRenderedTs) {{
+        return;
+      }}
+      lastRenderedTs = newestTs;
+
+      SPECS.forEach((spec, idx) => {{
+        const vals = payload.series[spec.key];
+        const lastVal = vals[vals.length - 1];
+        const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+        const statsEl = document.getElementById("stats_" + idx);
+        if (statsEl) {{
+          statsEl.textContent = "ср. " + avg.toFixed(1) + " " + spec.unit;
+        }}
+
+        const el = document.getElementById("plot_" + idx);
+        if (!initialized) {{
+          const traces = [
+            {{
+              x: ts,
+              y: vals,
+              type: "scatter",
+              mode: "lines",
+              line: {{ color: spec.color, width: 2.3 }},
+              hovertemplate: "%{{x|%H:%M:%S}}<br>" + spec.key + ": %{{y:.2f}} " + spec.unit + "<extra></extra>"
+            }},
+            {{
+              x: [newestTs],
+              y: [lastVal],
+              type: "scatter",
+              mode: "markers",
+              marker: {{ size: 8, color: spec.color, line: {{ width: 1.5, color: "#FFFFFF" }} }},
+              hoverinfo: "skip"
+            }}
+          ];
+          Plotly.newPlot(el, traces, buildLayout(spec), {{ displayModeBar: false, responsive: true }});
+        }} else {{
+          Plotly.restyle(el, {{ x: [ts, [newestTs]], y: [vals, [lastVal]] }}, [0, 1]);
+        }}
+      }});
+
+      initialized = true;
+    }} catch (err) {{
+      // Тихо пропускаем временную ошибку сети и ждём следующий тик
+    }}
+  }}
+
+  refreshCharts();
+  setInterval(refreshCharts, 1400);
+}})();
+</script>
+</body>
+</html>
+"""
+    components.html(html_doc, height=420)
+
+
+# =============================================================================
+# 5. ФРАГМЕНТЫ KPI И СТАТУСА (ОБНОВЛЯЮТСЯ ОТДЕЛЬНО ОТ ГРАФИКОВ)
+# =============================================================================
+
+def _render_kpi_body() -> None:
+    snap = engine.get_snapshot()
+    monitoring_data = snap["data"]
+    status = snap["status"]
+    sc = snap["scenario_state"]
+    live_on = snap["live_enabled"]
+    phys = status["physics"]
+    latest = monitoring_data.iloc[-1]
+
+    flow_label = "ЛАЙВ (фон активен, обновление 2 сек)" if live_on else "ПАУЗА (фоновая запись остановлена)"
+    st.caption(
+        f"Поток: {flow_label}  |  Сценарий: {sc['title']} ({sc['profile_label']}, шаг #{sc['tick']})  |  "
+        f"Последняя точка в БД: {pd.Timestamp(latest['Время']):%d.%m.%Y %H:%M:%S}"
+    )
+
+    metric_cols = st.columns(4, gap="medium")
+    metric_cols[0].metric(
+        "Ток нагрузки",
+        f"{latest['Ток']:.1f} А",
+        f"λ_I = {phys['lambda_i']:+.2f} А/шаг",
+        delta_color="off",
+    )
+    metric_cols[1].metric(
+        "Напряжение сети",
+        f"{latest['Напряжение']:.1f} В",
+        f"ожид. {phys['u_expected']:.1f} В",
+        delta_color="off",
+    )
+    metric_cols[2].metric(
+        "Температура",
+        f"{latest['Температура']:.1f} °C",
+        f"ΔT = {phys['thermal_residual']:+.1f} °C · λ_T = {phys['lambda_t']:+.2f}",
+        delta_color="off",
+    )
+    ai_badge = {"normal": "НОРМА", "warning": "ПРЕДУПРЕЖДЕНИЕ", "critical": "АВАРИЯ"}[status["level"]]
+    metric_cols[3].metric(
+        "AI Core (БД)",
+        ai_badge,
+        f"score {status['ai_score']:.3f} · S = {phys['power_kva']:.2f} кВА",
+        delta_color="off",
+    )
+
+
+def _render_status_body() -> None:
+    snap = engine.get_snapshot()
+    status = snap["status"]
+    sc = snap["scenario_state"]
+    override = snap["override"]
+    phys = status["physics"]
+
+    st.markdown(
+        '<div class="section-heading" style="margin-top:0.8rem;">Состояние системы и действия</div>',
+        unsafe_allow_html=True,
+    )
+    status_col, action_col = st.columns([1.15, 1.0], gap="large")
+    reasons_html = "".join(f"<li>{html.escape(r)}</li>" for r in status["reasons"])
+
+    with status_col:
+        st.markdown('<div class="section-heading">Статус ИИ-анализа и предупреждений</div>', unsafe_allow_html=True)
+        if status["level"] == "critical":
+            st.markdown(
+                f"""
+                <div class="emergency-alert">
+                    <strong>КРИТИЧЕСКАЯ СИТУАЦИЯ · ТРЕБУЕТСЯ ВМЕШАТЕЛЬСТВО</strong>
+                    <p>{html.escape(status['recommendation'])}</p>
+                </div>
+                <div class="glass-card">
+                    <h4>Зафиксированные факторы</h4>
+                    <ul>{reasons_html}</ul>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif status["level"] == "warning":
+            st.markdown(
+                f"""
+                <div style="border:1.5px solid #FF8C00;border-radius:13px;padding:0.9rem 1.05rem;
+                            background:linear-gradient(120deg,rgba(78,42,8,0.92),rgba(28,17,7,0.96));
+                            box-shadow:0 0 14px rgba(255,140,0,0.38);margin-bottom:0.65rem;">
+                    <strong style="color:#FFD28A;">РАННЕЕ ПРЕДУПРЕЖДЕНИЕ · АНОМАЛЬНАЯ ДИНАМИКА / ТРЕНД</strong>
+                    <p style="color:#FFE7C2;margin:0.35rem 0 0;font-size:0.82rem;">{html.escape(status['recommendation'])}</p>
+                </div>
+                <div class="glass-card">
+                    <h4>Причины предупреждения (AI Core + физика)</h4>
+                    <ul>{reasons_html}</ul>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        else:
+            st.success("Штатный режим: параметры, тепловая физика и λ-динамика в норме.")
+            st.markdown(
+                f"""
+                <div class="glass-card">
+                    <h4>Телеметрия и физика</h4>
+                    <p>Полная мощность: <strong>{phys['power_kva']:.2f} кВА</strong> · Ожидаемая T(I): <strong>{phys['t_expected']:.1f} °C</strong> (ΔT = {phys['thermal_residual']:+.1f} °C)</p>
+                    <p>Оценка IsolationForest: <strong>{status['ai_score']:.3f}</strong> · λ_I = {phys['lambda_i']:+.2f} А/шаг · λ_T = {phys['lambda_t']:+.2f} °C/шаг</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    with action_col:
+        st.markdown('<div class="section-heading">Панель действий</div>', unsafe_allow_html=True)
+        if status["level"] == "critical" and not override:
+            st.markdown(
+                """
+                <div class="glass-card">
+                    <h4>Автоматическая реакция · симуляция</h4>
+                    <p>Критическое состояние: система рекомендует изолировать аварийный участок и задействовать резервную линию питания.</p>
+                    <p style="color:#FCA5A5;">Демо-режим: реальные выключатели и линии не затрагиваются.</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button("ОТМЕНИТЬ АВТО-ДЕЙСТВИЕ", key="override_action", width="stretch"):
+                engine.set_override(True)
+                add_event(
+                    st.session_state.facility,
+                    "Автоматический сценарий приостановлен",
+                    "Информация",
+                    "—",
+                    "Пользователь включил безопасный демонстрационный режим.",
+                )
+                st.rerun()
+        elif override:
+            st.info("Режим: Безопасный минимум")
+            st.markdown(
+                '<div class="glass-card"><p>Автоматический сценарий приостановлен пользователем. Поток данных и диагностика продолжаются.</p></div>',
+                unsafe_allow_html=True,
+            )
+            if st.button("Снять блокировку", key="release_override", width="stretch"):
+                engine.set_override(False)
+                add_event(
+                    st.session_state.facility,
+                    "Блокировка сценария снята",
+                    "Информация",
+                    "—",
+                    "Пользователь вернул демонстрационный сценарий в исходный режим управления.",
+                )
+                st.rerun()
+        elif status["level"] == "warning":
+            st.markdown(
+                """
+                <div class="glass-card">
+                    <h4>Превентивная готовность</h4>
+                    <p>Система переведена в режим повышенного контроля до наступления аварии: проверяется доступность резервных ветвей и формируется уведомление инженеру.</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button("Вернуть штатный режим", key="quick_reset_from_warning", width="stretch"):
+                engine.set_scenario("normal")
+                st.rerun()
+        else:
+            st.markdown(
+                f'<div class="glass-card"><h4>Ожидание события</h4><p>Активный профиль: <strong>{html.escape(sc["title"])}</strong>. Выберите сценарий сбоя или включите «Ручной ввод», чтобы управлять параметрами на живых графиках.</p></div>',
+                unsafe_allow_html=True,
+            )
+
+
+@st.fragment(run_every=2)
+def _live_kpi_fragment() -> None:
+    _render_kpi_body()
+
+
+@st.fragment(run_every=2)
+def _live_status_fragment() -> None:
+    _render_status_body()
+
+
+# =============================================================================
+# 6. ВКЛАДКА «МОНИТОРИНГ»
 # =============================================================================
 
 if main_page == "Мониторинг":
-    st.markdown('<div class="section-heading">Панель текущего состояния</div>', unsafe_allow_html=True)
-    control_row = st.columns([1.8, 1.0, 1.0, 1.0], vertical_alignment="bottom")
+    st.markdown('<div class="section-heading">Панель управления потоком и сценариями</div>', unsafe_allow_html=True)
+    snap = engine.get_snapshot()
+    live_enabled = snap["live_enabled"]
+    current_mode = snap["scenario_state"]["mode"]
+
+    control_row = st.columns([1.8, 1.0, 0.9, 1.15], vertical_alignment="bottom")
     with control_row[0]:
         selected_facility = st.selectbox(
             "Контролируемый объект",
@@ -338,309 +845,114 @@ if main_page == "Мониторинг":
         )
         if selected_facility != st.session_state.facility:
             st.session_state.facility = selected_facility
-            st.session_state.monitoring_data = None
-            st.session_state.monitoring_cache_key = None
-            st.session_state.expanded_parameter = None
+            engine.set_facility(selected_facility)
             st.rerun()
     with control_row[1]:
-        if st.button("Симулировать аварию", key="trigger_emergency", width="stretch"):
-            st.session_state.emergency = True
-            st.session_state.override = False
-            st.session_state.monitor_seed += 1
-            st.session_state.monitoring_data = None
-            st.session_state.monitoring_cache_key = None
-            add_event(
-                st.session_state.facility,
-                "Аварийный сценарий запущен",
-                "Критический",
-                "Ток / температура",
-                "В учебной симуляции смоделирован рост тока и температуры на последних десяти точках.",
-            )
+        toggle_label = "⏸ Пауза потока" if live_enabled else "▶ Запустить лайв"
+        if st.button(toggle_label, key="toggle_live_stream", width="stretch"):
+            engine.set_live_enabled(not live_enabled)
             st.rerun()
     with control_row[2]:
-        if st.button("Сбросить сценарий", key="reset_emergency", width="stretch"):
-            was_active = bool(st.session_state.emergency)
-            st.session_state.emergency = False
-            st.session_state.override = False
-            st.session_state.monitor_seed += 1
-            st.session_state.monitoring_data = None
-            st.session_state.monitoring_cache_key = None
-            if was_active:
-                add_event(
-                    st.session_state.facility,
-                    "Аварийный сценарий сброшен",
-                    "Информация",
-                    "—",
-                    "Пользователь вернул демонстрацию в условный нормальный режим.",
-                )
+        if st.button("⏭ +1 шаг", key="manual_next_step", width="stretch", disabled=live_enabled):
+            engine.step_once()
             st.rerun()
     with control_row[3]:
-        if st.button("Обновить показания", key="refresh_measurements", width="stretch"):
-            st.session_state.monitor_seed += 1
-            st.session_state.monitoring_data = None
-            st.session_state.monitoring_cache_key = None
-            latest_frame = get_monitoring_data()
-            append_measurement(st.session_state.facility, latest_frame.iloc[-1])
-            get_ai_model.clear()
+        if st.button("↻ Переобучить ИИ на БД", key="retrain_ai_from_db", width="stretch"):
+            engine.retrain_model()
             add_event(
                 st.session_state.facility,
-                "Обновление телеметрии",
+                "Модель ИИ переобучена",
                 "Информация",
-                "Ток / напряжение / температура",
-                "В локальную демонстрационную базу добавлена новая точка телеметрии, ИИ-модель обновлена.",
+                "БД telemetry",
+                "IsolationForest переобучен на актуальной истории телеметрии из SQLite.",
             )
-            st.rerun()
+            st.toast("Модель ИИ переобучена по актуальным данным БД.")
 
-    monitoring_data = get_monitoring_data()
-    ai_class, ai_score = classify_last_point(monitoring_data, st.session_state.facility)
-    physics = compute_latest_physics(monitoring_data)
-    latest = monitoring_data.iloc[-1]
+    st.caption("Режим работы и сценарии (выбор автоматического режима блокирует ручные ползунки):")
+    scenario_cols = st.columns(6, gap="small")
+    scenario_buttons = [
+        ("normal", "🟢 Штатный"),
+        ("overload", "⚡ Перегрузка"),
+        ("overheat", "🌡 Перегрев"),
+        ("leakage", "🔌 Утечка"),
+        ("voltage_fault", "📉 Сбой сети"),
+        ("manual", "🎛 Ручной ввод"),
+    ]
+    for col, (mode_key, btn_label) in zip(scenario_cols, scenario_buttons):
+        with col:
+            if st.button(btn_label, key=f"scenario_btn_{mode_key}", width="stretch"):
+                engine.set_scenario(mode_key)
+                st.rerun()
 
-    metric_cols = st.columns(4, gap="medium")
-    metric_cols[0].metric(
-        "Ток нагрузки",
-        f"{latest['Ток']:.1f} А",
-        "аварийный сценарий" if st.session_state.emergency else "текущий профиль",
-        delta_color="off",
-    )
-    metric_cols[1].metric("Напряжение сети", f"{latest['Напряжение']:.1f} В", "условное измерение", delta_color="off")
-    metric_cols[2].metric(
-        "Температура",
-        f"{latest['Температура']:.1f} °C",
-        "перегрев" if latest["Температура"] >= TEMPERATURE_CRITICAL_C else "текущее значение",
-        delta_color="off",
-    )
-    metric_cols[3].metric(
-        "AI Core",
-        "АНОМАЛИЯ" if ai_class == "аномалия" or st.session_state.emergency else "НОРМА",
-        f"оценка {ai_score:.3f}",
-        delta_color="off",
-    )
+    # Ручное задание целевых значений в лайве (активно только в режиме «Ручной ввод»)
+    is_manual = current_mode == "manual"
+    targets = snap["manual_targets"]
+    manual_cols = st.columns(3, gap="medium")
+    with manual_cols[0]:
+        manual_i = st.slider(
+            "Целевой ток, А",
+            0.0,
+            100.0,
+            float(targets["current"]),
+            0.5,
+            key="live_manual_i",
+            disabled=not is_manual,
+        )
+    with manual_cols[1]:
+        manual_u = st.slider(
+            "Целевое напряжение, В",
+            300.0,
+            450.0,
+            float(targets["voltage"]),
+            1.0,
+            key="live_manual_u",
+            disabled=not is_manual,
+        )
+    with manual_cols[2]:
+        manual_t = st.slider(
+            "Целевая температура, °C",
+            0.0,
+            150.0,
+            float(targets["temperature"]),
+            0.5,
+            key="live_manual_t",
+            disabled=not is_manual,
+        )
 
-    st.caption(
-        f"Физика и динамика (AI Core): полная мощность S = {physics['power_kva']:.2f} кВА · "
-        f"ожидаемая T(I) = {physics['t_expected']:.1f} °C (невязка ΔT = {physics['thermal_residual']:+.1f} °C) · "
-        f"λ_I = {physics['lambda_i']:+.2f} А/шаг · λ_T = {physics['lambda_t']:+.2f} °C/шаг"
-    )
+    if is_manual:
+        engine.set_manual_targets(manual_i, manual_u, manual_t)
+        st.caption(
+            f"Ручной режим активен: графики плавно стремятся к I = {manual_i:.1f} А, U = {manual_u:.0f} В, T = {manual_t:.1f} °C."
+        )
+    else:
+        st.caption("Ручные ползунки заблокированы, так как активен автоматический режим. Нажмите «🎛 Ручной ввод», чтобы разблокировать.")
 
+    # Верхние KPI
+    if live_enabled:
+        _live_kpi_fragment()
+    else:
+        _render_kpi_body()
+
+    # Живые графики (вне фрагментов: обновляются через Plotly.restyle без мерцания!)
     st.markdown(
-        '<div class="section-heading" style="margin-top:1.35rem;">Графики электротехнических параметров</div>',
+        '<div class="section-heading" style="margin-top:1.15rem;">Графики электротехнических параметров (Live)</div>',
         unsafe_allow_html=True,
     )
-    expanded_parameter = st.session_state.expanded_parameter
+    _render_live_charts_panel(snap["api_port"])
 
-    if expanded_parameter is None:
-        chart_cols = st.columns(3, gap="medium")
-        for column, parameter in zip(chart_cols, PARAMETERS.keys()):
-            with column:
-                chart_event = st.plotly_chart(
-                    make_overview_chart(monitoring_data, parameter),
-                    width="stretch",
-                    config={"displayModeBar": False, "scrollZoom": False},
-                    key=f"overview_chart_{parameter}_{st.session_state.chart_reset_token}",
-                    on_select="rerun",
-                    selection_mode="points",
-                )
-                try:
-                    selected_points = chart_event.selection.point_indices
-                except (AttributeError, TypeError):
-                    selected_points = []
-                ignore_selection = st.session_state.ignore_next_chart_selection == parameter
-                if ignore_selection:
-                    st.session_state.ignore_next_chart_selection = None
-                elif selected_points:
-                    st.session_state.expanded_parameter = parameter
-                    st.session_state.detail_parameter_choice = parameter
-                    st.session_state.detail_parameter_selectbox = parameter
-                    st.rerun()
-                st.caption("Нажмите на точку графика или кнопку ниже, чтобы открыть подробный анализ.")
-                if st.button(
-                    f"Подробнее и история · {PARAMETERS[parameter]['symbol']}",
-                    key=f"open_detail_{parameter}",
-                    width="stretch",
-                ):
-                    st.session_state.expanded_parameter = parameter
-                    st.session_state.detail_parameter_choice = parameter
-                    st.session_state.detail_parameter_selectbox = parameter
-                    st.rerun()
+    # Нижние карточки ИИ и действий
+    if live_enabled:
+        _live_status_fragment()
     else:
-        st.markdown(
-            f'<div class="section-heading">Подробный анализ параметра · {html.escape(st.session_state.expanded_parameter)}</div>',
-            unsafe_allow_html=True,
-        )
-        detail_controls = st.columns([1.25, 1.35, 2.4, 1.0], vertical_alignment="bottom", gap="medium")
-        with detail_controls[0]:
-            selected_detail = st.selectbox(
-                "Показатель",
-                list(PARAMETERS.keys()),
-                index=list(PARAMETERS.keys()).index(st.session_state.detail_parameter_choice),
-                key="detail_parameter_selectbox",
-            )
-            st.session_state.detail_parameter_choice = selected_detail
-        with detail_controls[1]:
-            period_mode = st.radio(
-                "Шаг просмотра",
-                ["День", "Неделя", "Месяц"],
-                horizontal=True,
-                key="detail_period_mode",
-            )
-        with detail_controls[2]:
-            cursor_date = st.slider(
-                "Перемещение по истории (последние 365 дней)",
-                min_value=date.today() - timedelta(days=364),
-                max_value=date.today(),
-                value=date.today(),
-                step=timedelta(days=1),
-                format="DD.MM.YYYY",
-                key="detail_history_cursor",
-            )
-        with detail_controls[3]:
-            if st.button("← К обзору", key="close_detail", width="stretch"):
-                st.session_state.ignore_next_chart_selection = st.session_state.expanded_parameter
-                st.session_state.chart_reset_token += 1
-                st.session_state.expanded_parameter = None
-                st.rerun()
-
-        period_days = {"День": 1, "Неделя": 7, "Месяц": 30}[period_mode]
-        period_end = datetime.combine(cursor_date, datetime.max.time().replace(microsecond=0))
-        period_start = datetime.combine(cursor_date - timedelta(days=period_days - 1), datetime.min.time())
-        year_limit = datetime.combine(date.today() - timedelta(days=364), datetime.min.time())
-        if period_start < year_limit:
-            period_start = year_limit
-        detail_data = read_telemetry(
-            st.session_state.facility,
-            period_start,
-            period_end,
-            include_long_archive=False,
-        )
-        meta = PARAMETERS[selected_detail]
-        st.markdown(
-            f'<div class="glass-card"><span class="parameter-chip">{meta["symbol"]}</span><strong style="color:#F8FAFC;">{html.escape(selected_detail)} · {meta["unit"]}</strong><p style="margin-top:0.6rem;">Период: {period_start:%d.%m.%Y %H:%M} — {period_end:%d.%m.%Y %H:%M}. Для просмотра данных старше года используйте архив измерений.</p></div>',
-            unsafe_allow_html=True,
-        )
-        detail_figure = make_history_chart(detail_data, selected_detail, f"{period_mode.lower()} · подробный просмотр")
-        detail_figure.update_layout(height=650, margin={"l": 34, "r": 28, "t": 64, "b": 50})
-        st.plotly_chart(
-            detail_figure,
-            width="stretch",
-            config={"displayModeBar": True, "displaylogo": False, "scrollZoom": False},
-            key="expanded_parameter_history_chart",
-        )
-
-        if not detail_data.empty:
-            anomaly_mask = is_parameter_anomaly(detail_data, selected_detail)
-            values = detail_data[selected_detail]
-            stat_cols = st.columns(5, gap="medium")
-            stat_cols[0].metric("Измерений", f"{len(values):,}".replace(",", " "))
-            stat_cols[1].metric("Минимум", f"{values.min():.2f} {meta['unit']}")
-            stat_cols[2].metric("Среднее", f"{values.mean():.2f} {meta['unit']}")
-            stat_cols[3].metric("Максимум", f"{values.max():.2f} {meta['unit']}")
-            stat_cols[4].metric("Отклонений", int(anomaly_mask.sum()))
-            anomaly_rows = detail_data.loc[anomaly_mask].tail(15)
-            with st.expander("Подробный список точек с отклонениями", expanded=False):
-                if anomaly_rows.empty:
-                    st.caption("За выбранный период пороговые отклонения не обнаружены.")
-                else:
-                    view = anomaly_rows[["Время", selected_detail]].copy()
-                    view["Время"] = view["Время"].dt.strftime("%d.%m.%Y %H:%M:%S")
-                    view = view.rename(columns={"Время": "Дата и время", selected_detail: f"{selected_detail}, {meta['unit']}"})
-                    st.dataframe(view, hide_index=True, width="stretch", height=240)
-        else:
-            st.info("За выбранный период сохранённых точек нет. Попробуйте другую дату или период.")
-
-        st.caption("Пунктирная оранжевая линия — среднее значение. Индиго — ориентировочный рабочий диапазон. Оранжевые маркеры — точки за пределами демонстрационных порогов.")
-        with st.container(key="archive-jump"):
-            st.button(
-                "▣  Архив · история измерений",
-                key="open_archive_from_detail",
-                width="content",
-                on_click=navigate_to_archive_history,
-            )
-
-    st.markdown('<div class="section-heading" style="margin-top:1.45rem;">Состояние системы и действия</div>', unsafe_allow_html=True)
-    status_col, action_col = st.columns([1.12, 1.0], gap="large")
-    with status_col:
-        st.markdown('<div class="section-heading">Статус ИИ-анализа</div>', unsafe_allow_html=True)
-        if st.session_state.emergency:
-            st.markdown(
-                """
-                <div class="emergency-alert">
-                    <strong>КРИТИЧЕСКАЯ СИТУАЦИЯ · АВАРИЙНЫЙ СЦЕНАРИЙ</strong>
-                    <p>Смоделированы повышенные значения тока и температуры. Требуется внимание диспетчера.</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                """
-                <div class="glass-card">
-                    <h4>Выявленное отклонение</h4>
-                    <p>Последние десять точек телеметрии содержат искусственно заданный рост тока и температуры.</p>
-                    <p><strong>Рекомендуемая логика концепции:</strong> уведомить диспетчера, проверить состояние контактов и изоляции, сформировать задачу для инженерной службы.</p>
-                    <p style="color:#FCA5A5;">Это учебный сценарий, а не реальная оценка вероятности аварии или взрыва.</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        elif ai_class == "аномалия":
-            st.warning("ИИ-модель отметила последнее сочетание параметров как статистически нетипичное. Требуется дополнительная проверка.")
-            st.caption("IsolationForest сравнивает измерение с синтетическим условно-нормальным профилем.")
-        else:
-            st.success("Показатели находятся в пределах текущего демонстрационного профиля.")
-            st.caption("Последняя точка не классифицирована IsolationForest как аномальная.")
-
-    with action_col:
-        st.markdown('<div class="section-heading">Панель действий</div>', unsafe_allow_html=True)
-        if st.session_state.emergency and not st.session_state.override:
-            st.markdown(
-                """
-                <div class="glass-card">
-                    <h4>Автоматическая реакция · симуляция</h4>
-                    <p>В рамках концепции система формирует уведомление и рекомендует проверить аварийный участок и доступность резервного маршрута.</p>
-                    <p style="color:#FCA5A5;">Физические выключатели и реальные линии не затрагиваются.</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            if st.button("ОТМЕНИТЬ АВТО-ДЕЙСТВИЕ", key="override_action", width="stretch"):
-                st.session_state.override = True
-                add_event(
-                    st.session_state.facility,
-                    "Автоматический сценарий приостановлен",
-                    "Информация",
-                    "—",
-                    "Пользователь включил безопасный демонстрационный режим.",
-                )
-                st.rerun()
-        elif st.session_state.override:
-            st.info("Режим: Безопасный минимум")
-            st.markdown(
-                '<div class="glass-card"><p>Автоматический сценарий приостановлен пользователем. Учебные значения продолжают отображаться.</p></div>',
-                unsafe_allow_html=True,
-            )
-            if st.button("Снять блокировку", key="release_override", width="stretch"):
-                st.session_state.override = False
-                add_event(
-                    st.session_state.facility,
-                    "Блокировка сценария снята",
-                    "Информация",
-                    "—",
-                    "Пользователь вернул демонстрационный сценарий в исходный режим управления.",
-                )
-                st.rerun()
-        else:
-            st.markdown(
-                '<div class="glass-card"><h4>Ожидание события</h4><p>Система отображает текущий условный профиль и ожидает новых точек данных или запуска аварийного сценария.</p></div>',
-                unsafe_allow_html=True,
-            )
+        _render_status_body()
 
     st.markdown('<div class="section-heading" style="margin-top:1.4rem;">Архитектура обработки данных</div>', unsafe_allow_html=True)
     architecture_columns = st.columns(4, gap="medium")
     architecture = [
-        ("01 · IoT", "Датчики тока, напряжения, температуры, изоляции и баланса токов."),
-        ("02 · Pipeline", "Передача телеметрии от устройств к серверной части."),
-        ("03 · AI Core", "Анализ параметров, обнаружение аномалий и прогнозирование."),
-        ("04 · UI", "Графики, статусы, журнал событий и рекомендации диспетчеру."),
+        ("01 · IoT", "Фоновый генератор телеметрии: ток, напряжение, температура (работает непрерывно)."),
+        ("02 · Pipeline", "Запись в SQLite (WAL) и локальный JSON-поток без остановки при смене вкладок."),
+        ("03 · AI Core", "IsolationForest (обучен на БД) + физика Джоуля–Ленца/Ома + λ-оценка скорости."),
+        ("04 · UI", "Живые графики через Plotly.restyle без мерцания, 3-уровневое предупреждение и 3D-осмотр."),
     ]
     for col, (heading, description) in zip(architecture_columns, architecture):
         with col:
@@ -651,13 +963,13 @@ if main_page == "Мониторинг":
 
 
 # =============================================================================
-# 5. ВКЛАДКА «СИМУЛЯТОР»
+# 7. ВКЛАДКА «СИМУЛЯТОР» (РУДИМЕНТ — ОСТАВЛЕНА ВРЕМЕННО)
 # =============================================================================
 
 if main_page == "Симулятор":
     st.markdown('<div class="section-heading">Проверка параметров через AI Core</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="glass-card"><p>Измените значения тока, напряжения и температуры. Модель сравнит выбранную комбинацию с синтетическим профилем и покажет демонстрационную оценку. Пороговые значения не являются уставками промышленной защиты.</p></div>',
+        '<div class="glass-card"><p>Временный рудиментарный раздел точечной проверки. Интерактивное ручное задание значений с плавным изменением на живых графиках уже доступно во вкладке <strong>«Мониторинг» → «🎛 Ручной ввод»</strong>.</p></div>',
         unsafe_allow_html=True,
     )
 
@@ -685,16 +997,16 @@ if main_page == "Симулятор":
             facility=st.session_state.facility,
         )
         critical = (
-                simulator_current > CURRENT_CRITICAL_A
-                or simulator_temperature >= TEMPERATURE_CRITICAL_C
-                or simulator_voltage < 355
-                or simulator_voltage > 405
+            simulator_current > CURRENT_CRITICAL_A
+            or simulator_temperature >= TEMPERATURE_CRITICAL_C
+            or simulator_voltage < 355
+            or simulator_voltage > 405
         )
         warning = (
-                simulator_current > CURRENT_WARNING_A
-                or simulator_temperature > TEMPERATURE_WARNING_C
-                or simulator_voltage < VOLTAGE_LOW_V
-                or simulator_voltage > VOLTAGE_HIGH_V
+            simulator_current > CURRENT_WARNING_A
+            or simulator_temperature > TEMPERATURE_WARNING_C
+            or simulator_voltage < VOLTAGE_LOW_V
+            or simulator_voltage > VOLTAGE_HIGH_V
         )
         st.session_state.simulator_result = {
             "critical": critical,
@@ -716,36 +1028,21 @@ if main_page == "Симулятор":
                 unsafe_allow_html=True,
             )
         elif result["warning"] or result["prediction"] == -1:
-            st.warning(
-                "Обнаружено отклонение от физического профиля (включая тепловую невязку). Рекомендуется проверить состояние оборудования.")
+            st.warning("Обнаружено отклонение от физического профиля (включая тепловую невязку). Рекомендуется проверить состояние оборудования.")
         else:
             st.success("В пределах демонстрационного профиля. Статистическая модель и физика в норме.")
 
         result_cols = st.columns(4)
         result_cols[0].metric("Ток", f"{result['current']} А", f"S = {phys['power_kva']:.2f} кВА", delta_color="off")
-        result_cols[1].metric("Напряжение", f"{result['voltage']} В", f"ожид. {phys['u_expected']:.1f} В",
-                              delta_color="off")
-        result_cols[2].metric("Температура", f"{result['temperature']} °C",
-                              f"невязка {phys['thermal_residual']:+.1f} °C", delta_color="off")
-        result_cols[3].metric("IsolationForest (БД)", "Аномалия" if result["prediction"] == -1 else "Норма",
-                              f"score {result['score']:.4f}", delta_color="off")
+        result_cols[1].metric("Напряжение", f"{result['voltage']} В", f"ожид. {phys['u_expected']:.1f} В", delta_color="off")
+        result_cols[2].metric("Температура", f"{result['temperature']} °C", f"невязка {phys['thermal_residual']:+.1f} °C", delta_color="off")
+        result_cols[3].metric("IsolationForest (БД)", "Аномалия" if result["prediction"] == -1 else "Норма", f"score {result['score']:.4f}", delta_color="off")
     else:
         st.info("Задайте параметры и нажмите «Проверить параметры через ИИ».")
 
-    st.markdown(
-        """
-        <div class="glass-card">
-            <h4>Как интерпретируется результат</h4>
-            <p>Температура 50–70 °C приведена в статье как ориентировочный нормальный диапазон для трансформаторного оборудования; нагрев до 90–100 °C и выше рассматривается как возможный признак опасного состояния. Значение тока 10–15 А в статье приведено как пример штатного диапазона, а рост до 50 А — как пример перегрузки или короткого замыкания.</p>
-            <p>В симуляторе дополнительно используются условные пороги напряжения и тока, которые нужны для демонстрации интерфейса. Для реального оборудования диапазоны должны устанавливаться по проектной и эксплуатационной документации.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
 
 # =============================================================================
-# 6. ВКЛАДКА «АРХИВ И ОБСЛУЖИВАНИЕ»
+# 8. ВКЛАДКА «АРХИВ И ОБСЛУЖИВАНИЕ»
 # =============================================================================
 
 if main_page == "Архив и обслуживание":
@@ -942,7 +1239,7 @@ if main_page == "Архив и обслуживание":
 
 
 # =============================================================================
-# 7. ВКЛАДКА «3D-ОСМОТР»
+# 9. ВКЛАДКА «3D-ОСМОТР»
 # =============================================================================
 
 if main_page == "3D-осмотр":
@@ -954,12 +1251,13 @@ if main_page == "3D-осмотр":
     )
     if selected_fac != st.session_state.facility:
         st.session_state.facility = selected_fac
+        engine.set_facility(selected_fac)
         st.rerun()
     render_panorama_page(st.session_state.facility)
 
 
 # =============================================================================
-# 8. ВКЛАДКА «ДОКУМЕНТАЦИЯ»
+# 10. ВКЛАДКА «ДОКУМЕНТАЦИЯ»
 # =============================================================================
 
 if main_page == "Документация":
@@ -1004,9 +1302,8 @@ if main_page == "Документация":
     st.markdown(
         """
         <div class="glass-card">
-            <p>В интерфейсе представлены демонстрационные измерения тока, напряжения и температуры; графики с ориентировочными диапазонами и средними значениями; проверка аномалий с помощью IsolationForest; аварийный сценарий; архив измерений; журнал событий; реестр оборудования и история ремонтных работ.</p>
-            <p>Историческая телеметрия хранится в локальной базе SQLite. Оперативный раздел использует данные за последние 365 дней, а устаревающие точки переносятся в долговременную архивную таблицу. Сведения о ремонтах и оборудовании сохраняются локально между перезапусками приложения.</p>
-            <p>Подключение реальных датчиков IoT, промышленного брокера сообщений, защищенной авторизации, устройств релейной защиты и исполнительных механизмов потребует самостоятельной разработки, интеграции и испытаний.</p>
+            <p>В интерфейсе представлены фоновые лайв-измерения тока, напряжения и температуры с физическими взаимосвязями (закон Джоуля–Ленца, закон Ома, тепловая инерция); графики с ориентировочными диапазонами; модель IsolationForest, обучаемая на SQLite и учитывающая λ-динамику; 5 сценариев сбоев и ручное управление уставками; архив измерений; журнал событий; реестр оборудования и история ремонтных работ.</p>
+            <p>Историческая телеметрия хранится в локальной базе SQLite (WAL). Оперативный раздел использует данные за последние 365 дней, а устаревающие точки переносятся в долговременную архивную таблицу.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1014,7 +1311,7 @@ if main_page == "Документация":
 
 
 # =============================================================================
-# 9. ПОДВАЛ
+# 11. ПОДВАЛ
 # =============================================================================
 
 st.markdown("---")
