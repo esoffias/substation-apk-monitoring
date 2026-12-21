@@ -13,7 +13,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
-from sklearn.ensemble import IsolationForest
+from sklearn.ensemble import IsolationForest, RandomForestRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error
 from panorama_tour import render_panorama_page
 
 
@@ -1632,6 +1633,170 @@ def get_ai_model() -> IsolationForest:
     return train_anomaly_model()
 
 
+# =============================================================================
+# 5.1. ОБУЧЕННАЯ МОДЕЛЬ ПРОГНОЗИРОВАНИЯ ВРЕМЕННЫХ РЯДОВ
+# =============================================================================
+
+FORECAST_HISTORY = 12          # последние 12 минут наблюдений
+FORECAST_STEP_MINUTES = 5      # шаг прогноза
+FORECAST_HORIZON_MINUTES = 30  # горизонт прогноза
+FORECAST_STEPS = FORECAST_HORIZON_MINUTES // FORECAST_STEP_MINUTES
+FORECAST_COLUMNS = ["Ток", "Напряжение", "Температура"]
+
+
+def _simulate_training_episode(rng: np.random.Generator, length: int = 120) -> np.ndarray:
+    """Создает одну синтетическую, временно связную последовательность телеметрии.
+
+    Сценарии нужны для обучения и проверки алгоритма в учебной среде.
+    Они не являются реальными аварийными измерениями.
+    """
+    scenario = int(rng.integers(0, 6))
+    current_base = rng.uniform(12.0, 18.0)
+    voltage_base = rng.uniform(376.0, 384.0)
+    temperature_base = rng.uniform(55.0, 64.0)
+    onset = int(rng.integers(20, 65))
+    strength = rng.uniform(0.65, 1.25)
+    phase = np.arange(length, dtype=float)
+    active = np.clip((phase - onset) / max(1, length - onset), 0.0, 1.0)
+
+    current_trend = np.zeros(length)
+    voltage_trend = np.zeros(length)
+    temperature_trend = np.zeros(length)
+    if scenario in (1, 4, 5):
+        current_trend = strength * 18.0 * active
+    if scenario in (2, 4, 5):
+        temperature_trend = strength * 34.0 * active
+    if scenario == 3:
+        voltage_trend = -strength * 25.0 * active
+    elif scenario == 4:
+        voltage_trend = -strength * 9.0 * active
+    elif scenario == 5:
+        voltage_trend = strength * 22.0 * active
+
+    # Температура частично реагирует на рост нагрузки с небольшим запаздыванием.
+    current_effect = np.maximum(0.0, current_trend) * 0.42
+    temp_signal = temperature_trend + current_effect
+
+    # Коррелированный шум делает соседние измерения похожими на телеметрию.
+    noise = np.zeros((length, 3), dtype=float)
+    scales = np.array([0.75, 1.5, 1.0])
+    for i in range(1, length):
+        noise[i] = 0.72 * noise[i - 1] + rng.normal(0.0, scales)
+
+    current = current_base + current_trend + noise[:, 0]
+    voltage = voltage_base + voltage_trend + noise[:, 1]
+    temperature = temperature_base + temp_signal + noise[:, 2]
+    return np.column_stack((np.clip(current, 2.0, 90.0), np.clip(voltage, 330.0, 430.0), np.clip(temperature, 25.0, 145.0)))
+
+
+def _forecast_features(history: np.ndarray) -> np.ndarray:
+    """Формирует признаки из последних 12 измерений: история, тренд и статистика."""
+    history = np.asarray(history, dtype=float)[-FORECAST_HISTORY:, :]
+    if history.shape != (FORECAST_HISTORY, 3):
+        raise ValueError(f"Для прогноза нужны {FORECAST_HISTORY} последовательных измерений трех параметров.")
+    x = np.arange(FORECAST_HISTORY, dtype=float)
+    slopes = [float(np.polyfit(x, history[:, col], 1)[0]) for col in range(3)]
+    means = history.mean(axis=0).tolist()
+    stds = history.std(axis=0).tolist()
+    return np.concatenate((history.reshape(-1), np.asarray(slopes), np.asarray(means), np.asarray(stds)))
+
+
+def _build_forecast_dataset(seed: int = 20261221) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Формирует выборку окон; episode_id позволяет разделять train/test без утечки."""
+    rng = np.random.default_rng(seed)
+    features: list[np.ndarray] = []
+    targets: list[np.ndarray] = []
+    episode_ids: list[int] = []
+    episode_count = 260
+    target_offsets = np.arange(FORECAST_STEP_MINUTES, FORECAST_HORIZON_MINUTES + 1, FORECAST_STEP_MINUTES)
+
+    for episode_id in range(episode_count):
+        sequence = _simulate_training_episode(rng)
+        for start in range(FORECAST_HISTORY, 72, 6):
+            history = sequence[start - FORECAST_HISTORY:start]
+            future = sequence[start + target_offsets - 1]
+            features.append(_forecast_features(history))
+            targets.append(future.reshape(-1))
+            episode_ids.append(episode_id)
+
+    return np.asarray(features), np.asarray(targets), np.asarray(episode_ids)
+
+
+@st.cache_resource(show_spinner=False)
+def get_forecast_model() -> tuple[RandomForestRegressor, dict[str, float]]:
+    """Обучает прямую многовыходную модель на синтетических временных рядах.
+
+    Разделение выполняется по целым эпизодам, поэтому окна одной серии
+    не попадают одновременно в обучающую и тестовую выборки.
+    """
+    x, y, episode_ids = _build_forecast_dataset()
+    unique_ids = np.unique(episode_ids)
+    rng = np.random.default_rng(20261222)
+    rng.shuffle(unique_ids)
+    split_at = int(len(unique_ids) * 0.8)
+    train_ids = set(unique_ids[:split_at].tolist())
+    train_mask = np.isin(episode_ids, list(train_ids))
+    test_mask = ~train_mask
+
+    model = RandomForestRegressor(
+        n_estimators=90,
+        max_depth=18,
+        min_samples_leaf=2,
+        max_features=0.85,
+        n_jobs=-1,
+        random_state=42,
+    )
+    model.fit(x[train_mask], y[train_mask])
+    predicted = model.predict(x[test_mask])
+    actual = y[test_mask]
+    errors = predicted.reshape(-1, FORECAST_STEPS, 3) - actual.reshape(-1, FORECAST_STEPS, 3)
+    metrics = {
+        "mae_current": float(mean_absolute_error(actual[:, 0::3], predicted[:, 0::3])),
+        "mae_voltage": float(mean_absolute_error(actual[:, 1::3], predicted[:, 1::3])),
+        "mae_temperature": float(mean_absolute_error(actual[:, 2::3], predicted[:, 2::3])),
+        "rmse_all": float(np.sqrt(mean_squared_error(actual, predicted))),
+        "test_episodes": float(len(unique_ids) - split_at),
+        "test_windows": float(test_mask.sum()),
+    }
+    return model, metrics
+
+
+def predict_future(data: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Прогнозирует ток, напряжение и температуру на 5–30 минут вперед."""
+    history = data[FORECAST_COLUMNS].tail(FORECAST_HISTORY).to_numpy(dtype=float)
+    if len(history) < FORECAST_HISTORY:
+        raise ValueError(f"Недостаточно истории: нужно минимум {FORECAST_HISTORY} измерений.")
+    model, metrics = get_forecast_model()
+    features = _forecast_features(history).reshape(1, -1)
+    values = model.predict(features).reshape(FORECAST_STEPS, 3)
+    forecast = pd.DataFrame(values, columns=FORECAST_COLUMNS)
+    forecast.insert(0, "Через, мин", np.arange(FORECAST_STEP_MINUTES, FORECAST_HORIZON_MINUTES + 1, FORECAST_STEP_MINUTES))
+    return forecast, metrics
+
+
+def create_simulator_history(current: float, voltage: float, temperature: float, scenario: str) -> pd.DataFrame:
+    """Создает 12 минут условной предыстории, заканчивающейся выбранными значениями."""
+    trends = {
+        "Стабильная работа": (0.0, 0.0, 0.0),
+        "Постепенный рост нагрузки": (0.32, -0.04, 0.20),
+        "Постепенный рост температуры": (0.02, 0.0, 0.48),
+        "Снижение напряжения": (0.08, -0.30, 0.12),
+        "Комплексное ухудшение": (0.30, -0.20, 0.42),
+    }
+    slopes = trends[scenario]
+    minutes = np.arange(-(FORECAST_HISTORY - 1), 1, dtype=float)
+    rng = np.random.default_rng(731)
+    noise = rng.normal(0.0, [0.18, 0.45, 0.22], size=(FORECAST_HISTORY, 3))
+    # Последняя точка точно соответствует значениям, заданным пользователем.
+    noise[-1] = 0.0
+    values = np.column_stack((
+        current + minutes * slopes[0],
+        voltage + minutes * slopes[1],
+        temperature + minutes * slopes[2],
+    )) + noise
+    return pd.DataFrame(values, columns=FORECAST_COLUMNS)
+
+
 def classify_last_point(data: pd.DataFrame) -> tuple[str, float]:
     model = get_ai_model()
     point = data[["Ток", "Напряжение", "Температура"]].tail(1)
@@ -2429,9 +2594,9 @@ if main_page == "Мониторинг":
 # =============================================================================
 
 if main_page == "Симулятор":
-    st.markdown('<div class="section-heading">Проверка параметров через AI Core</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading">Проверка параметров и прогноз на 30 минут</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="glass-card"><p>Измените значения тока, напряжения и температуры. Модель сравнит выбранную комбинацию с синтетическим профилем и покажет демонстрационную оценку. Пороговые значения не являются уставками промышленной защиты.</p></div>',
+        '<div class="glass-card"><p>Задайте текущие значения тока, напряжения и температуры, а также характер изменения показателей за последние 12 минут. Обученная модель Random Forest рассчитает прогноз на 30 минут вперед с шагом 5 минут. Все сценарии и измерения в этой учебной версии синтетические; прогноз не является заключением о безопасности реальной подстанции.</p></div>',
         unsafe_allow_html=True,
     )
 
@@ -2443,19 +2608,22 @@ if main_page == "Симулятор":
     with sim_columns[2]:
         simulator_temperature = st.slider("Температура оборудования, °C", 0, 150, 60, 1, key="sim_temperature")
 
+    scenario = st.selectbox(
+        "Как менялись параметры в последние 12 минут?",
+        ["Стабильная работа", "Постепенный рост нагрузки", "Постепенный рост температуры", "Снижение напряжения", "Комплексное ухудшение"],
+        key="forecast_scenario",
+        help="Сценарий задает условную динамику предшествующих измерений, на основе которой модель строит прогноз.",
+    )
     check_col, check_info = st.columns([1, 2], vertical_alignment="center")
     with check_col:
-        run_check = st.button("Проверить параметры через ИИ", key="run_ai_check", width="stretch")
+        run_check = st.button("Запустить ИИ-анализ и прогноз", key="run_ai_check", width="stretch")
     with check_info:
-        st.caption(
-            f"Проверяемая комбинация: I = {simulator_current} А · U = {simulator_voltage} В · T = {simulator_temperature} °C"
-        )
+        st.caption(f"Текущая комбинация: I = {simulator_current} А · U = {simulator_voltage} В · T = {simulator_temperature} °C")
 
     if run_check:
+        history = create_simulator_history(simulator_current, simulator_voltage, simulator_temperature, scenario)
         model = get_ai_model()
-        sample = pd.DataFrame(
-            [{"Ток": float(simulator_current), "Напряжение": float(simulator_voltage), "Температура": float(simulator_temperature)}]
-        )
+        sample = pd.DataFrame([{"Ток": float(simulator_current), "Напряжение": float(simulator_voltage), "Температура": float(simulator_temperature)}])
         prediction = int(model.predict(sample)[0])
         score = float(model.decision_function(sample)[0])
         critical = (
@@ -2470,42 +2638,112 @@ if main_page == "Симулятор":
             or simulator_voltage < VOLTAGE_LOW_V
             or simulator_voltage > VOLTAGE_HIGH_V
         )
+        forecast, forecast_metrics = predict_future(history)
         st.session_state.simulator_result = {
-            "critical": critical,
-            "warning": warning,
-            "prediction": prediction,
-            "score": score,
-            "current": simulator_current,
-            "voltage": simulator_voltage,
-            "temperature": simulator_temperature,
+            "critical": critical, "warning": warning, "prediction": prediction, "score": score,
+            "current": simulator_current, "voltage": simulator_voltage, "temperature": simulator_temperature,
+            "scenario": scenario, "history": history, "forecast": forecast, "forecast_metrics": forecast_metrics,
         }
 
     if st.session_state.simulator_result is not None:
         result = st.session_state.simulator_result
         if result["critical"]:
-            st.markdown(
-                "<div class='emergency-alert'><strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ</strong><p>Один или несколько параметров вышли за демонстрационные критические пороги.</p></div>",
-                unsafe_allow_html=True,
-            )
+            st.markdown("<div class='emergency-alert'><strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ В ТЕКУЩИХ ПОКАЗАНИЯХ</strong><p>Один или несколько параметров вышли за демонстрационные критические пороги. Это условная оценка, а не срабатывание промышленной защиты.</p></div>", unsafe_allow_html=True)
         elif result["warning"] or result["prediction"] == -1:
-            st.warning("Обнаружено отклонение от условного рабочего профиля. Рекомендуется проверить исходные данные и состояние оборудования.")
+            st.warning("В текущих показаниях или их сочетании обнаружены признаки отклонения от условного рабочего профиля.")
         else:
-            st.success("В пределах демонстрационного профиля. Статистическая модель не обнаружила выраженную аномалию.")
+            st.success("Текущие показания находятся в пределах демонстрационного профиля. Это не гарантирует отсутствие неисправности.")
 
         result_cols = st.columns(4)
-        result_cols[0].metric("Ток", f"{result['current']} А")
-        result_cols[1].metric("Напряжение", f"{result['voltage']} В")
-        result_cols[2].metric("Температура", f"{result['temperature']} °C")
-        result_cols[3].metric("IsolationForest", "Аномалия" if result["prediction"] == -1 else "Норма", f"score {result['score']:.4f}")
+        result_cols[0].metric("Ток сейчас", f"{result['current']} А")
+        result_cols[1].metric("Напряжение сейчас", f"{result['voltage']} В")
+        result_cols[2].metric("Температура сейчас", f"{result['temperature']} °C")
+        result_cols[3].metric("Isolation Forest", "Аномалия" if result["prediction"] == -1 else "Норма", f"score {result['score']:.4f}")
+
+        forecast = result["forecast"]
+        st.markdown('<div class="section-heading">Прогноз изменения параметров</div>', unsafe_allow_html=True)
+        st.caption(f"Смоделированная предыстория: {result['scenario']}. Прогнозные точки рассчитаны на 5, 10, 15, 20, 25 и 30 минут вперед.")
+        chart = go.Figure()
+        history = result["history"]
+        history_x = list(range(-FORECAST_HISTORY + 1, 1))
+        forecast_x = forecast["Через, мин"].tolist()
+        chart.add_trace(go.Scatter(x=history_x, y=history["Ток"], mode="lines", name="Ток · история", line=dict(color="#2563EB", width=2)))
+        chart.add_trace(go.Scatter(x=forecast_x, y=forecast["Ток"], mode="lines+markers", name="Ток · прогноз", line=dict(color="#2563EB", width=3, dash="dash")))
+        chart.add_trace(go.Scatter(x=history_x, y=history["Напряжение"], mode="lines", name="Напряжение · история", line=dict(color="#7C3AED", width=2), yaxis="y2"))
+        chart.add_trace(go.Scatter(x=forecast_x, y=forecast["Напряжение"], mode="lines+markers", name="Напряжение · прогноз", line=dict(color="#7C3AED", width=3, dash="dash"), yaxis="y2"))
+        chart.add_trace(go.Scatter(x=history_x, y=history["Температура"], mode="lines", name="Температура · история", line=dict(color="#D97706", width=2), yaxis="y3"))
+        chart.add_trace(go.Scatter(x=forecast_x, y=forecast["Температура"], mode="lines+markers", name="Температура · прогноз", line=dict(color="#D97706", width=3, dash="dash"), yaxis="y3"))
+        chart.update_layout(
+            height=560, template="plotly_white", margin=dict(l=20, r=55, t=45, b=35), hovermode="x unified",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+            xaxis=dict(title="Минуты относительно текущего момента", zeroline=True, zerolinecolor="#94A3B8"),
+            yaxis=dict(title="Ток, А", titlefont=dict(color="#2563EB"), tickfont=dict(color="#2563EB")),
+            yaxis2=dict(title="Напряжение, В", titlefont=dict(color="#7C3AED"), tickfont=dict(color="#7C3AED"), overlaying="y", side="right"),
+            yaxis3=dict(title="Температура, °C", titlefont=dict(color="#D97706"), tickfont=dict(color="#D97706"), anchor="free", overlaying="y", side="right", position=0.94),
+        )
+        st.plotly_chart(chart, width="stretch", config={"displayModeBar": True, "displaylogo": False}, key="forecast_chart")
+
+        st.markdown("#### Значения прогноза")
+        display_forecast = forecast.copy()
+        display_forecast.columns = ["Через, мин", "Ток, А", "Напряжение, В", "Температура, °C"]
+        st.dataframe(display_forecast.round(2), hide_index=True, width="stretch")
+
+        first = forecast.iloc[0]
+        last = forecast.iloc[-1]
+        delta_current = float(last["Ток"] - first["Ток"])
+        delta_voltage = float(last["Напряжение"] - first["Напряжение"])
+        delta_temperature = float(last["Температура"] - first["Температура"])
+        metrics = result["forecast_metrics"]
+        st.markdown("#### Краткое техническое заключение")
+        comments = []
+        if delta_current > 3:
+            comments.append(f"Ток по прогнозу продолжает расти: к концу горизонта он увеличивается примерно на {delta_current:.1f} А относительно первой прогнозной точки. Это может означать усиление нагрузки.")
+        elif delta_current < -3:
+            comments.append(f"Прогноз показывает снижение тока примерно на {abs(delta_current):.1f} А между первой и последней прогнозными точками.")
+        else:
+            comments.append("Существенного изменения тока на выбранном горизонте модель не ожидает.")
+        if delta_temperature > 4:
+            comments.append(f"Температура продолжает повышаться (примерно на {delta_temperature:.1f} °C между первой и последней прогнозными точками). При сохранении такого режима стоит проверить нагрузку, охлаждение и контактные соединения.")
+        elif delta_temperature < -4:
+            comments.append(f"Ожидается снижение температуры примерно на {abs(delta_temperature):.1f} °C к концу горизонта.")
+        else:
+            comments.append("Выраженного дальнейшего роста температуры модель не показывает.")
+        if abs(delta_voltage) > 4:
+            direction = "повышение" if delta_voltage > 0 else "снижение"
+            comments.append(f"Напряжение имеет тенденцию к {direction} (изменение около {abs(delta_voltage):.1f} В). Следует оценить устойчивость питания и нагрузку.")
+        else:
+            comments.append("Напряжение по прогнозу меняется незначительно.")
+        for comment in comments:
+            st.markdown(f"- {comment}")
+
+        forecast_flags = []
+        if (forecast["Ток"] > CURRENT_CRITICAL_A).any():
+            forecast_flags.append("прогнозируемый ток превышает условную критическую границу")
+        if (forecast["Температура"] >= TEMPERATURE_CRITICAL_C).any():
+            forecast_flags.append("прогнозируемая температура достигает условной критической границы")
+        if ((forecast["Напряжение"] < 355) | (forecast["Напряжение"] > 405)).any():
+            forecast_flags.append("прогнозируемое напряжение выходит за условные критические границы")
+        if forecast_flags:
+            st.warning("В прогнозе есть критические отклонения: " + "; ".join(forecast_flags) + ". Это основание для проверки сценария, а не подтверждение будущей аварии.")
+        else:
+            st.info("На выбранном горизонте модель не вывела значения за условные критические границы. Это не является гарантией безопасной работы.")
+
+        st.caption(
+            "Контроль качества модели на отложенных синтетических эпизодах: "
+            f"MAE — ток {metrics['mae_current']:.2f} А, напряжение {metrics['mae_voltage']:.2f} В, "
+            f"температура {metrics['mae_temperature']:.2f} °C; общий RMSE {metrics['rmse_all']:.2f}. "
+            "Метрики получены на синтетических данных и не характеризуют точность на реальной подстанции."
+        )
     else:
-        st.info("Задайте параметры и нажмите «Проверить параметры через ИИ».")
+        st.info("Выберите текущие параметры и характер их изменения за последние 12 минут, затем запустите ИИ-анализ и прогноз.")
 
     st.markdown(
         """
         <div class="glass-card">
-            <h4>Как интерпретируется результат</h4>
-            <p>Температура 50–70 °C приведена в статье как ориентировочный нормальный диапазон для трансформаторного оборудования; нагрев до 90–100 °C и выше рассматривается как возможный признак опасного состояния. Значение тока 10–15 А в статье приведено как пример штатного диапазона, а рост до 50 А — как пример перегрузки или короткого замыкания.</p>
-            <p>В симуляторе дополнительно используются условные пороги напряжения и тока, которые нужны для демонстрации интерфейса. Для реального оборудования диапазоны должны устанавливаться по проектной и эксплуатационной документации.</p>
+            <h4>Как формируется прогноз</h4>
+            <p>Random Forest обучается на синтетических временных последовательностях. Для каждого примера используются последние 12 измерений тока, напряжения и температуры, их средние значения, разброс и скорость изменения. Модель напрямую прогнозирует шесть будущих точек: через 5, 10, 15, 20, 25 и 30 минут.</p>
+            <p>Для оценки качества целые временные сценарии заранее отделяются от обучающих. Поэтому соседние окна одной и той же последовательности не попадают одновременно в обучение и тестирование. Приведенные ошибки отражают только качество на созданных учебных сценариях.</p>
+            <p><strong>Ограничение:</strong> это исследовательский прототип. Он не подключен к датчикам и не предсказывает точное время аварии. Для практического применения нужны реальные размеченные ряды, проверка на конкретном оборудовании и согласованные эксплуатационные пороги.</p>
         </div>
         """,
         unsafe_allow_html=True,
