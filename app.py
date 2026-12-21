@@ -1190,6 +1190,61 @@ st.markdown(
         outline: none !important;
         box-shadow: none !important;
     }
+
+    /* Дополнительные размеры элементов по результатам проверки интерфейса. */
+    [data-testid="stRadio"] [role="radiogroup"] {
+        gap: 0.75rem !important;
+        justify-content: center !important;
+    }
+    [data-testid="stRadio"] [role="radio"] {
+        min-height: 3.25rem !important;
+        padding: 0.82rem 1.22rem !important;
+        font-size: 1.02rem !important;
+        font-weight: 700 !important;
+        border-radius: 12px !important;
+    }
+    [data-testid="stRadio"] [role="radio"] p,
+    [data-testid="stRadio"] [role="radio"] span {
+        font-size: 1.02rem !important;
+    }
+    .graph-section-title {
+        color: #DCE6FF;
+        font-size: 1.08rem;
+        font-weight: 800;
+        letter-spacing: 0.025em;
+        padding: 0.25rem 0 0.35rem;
+    }
+    .simulator-intro p {
+        color: #E5E7EB !important;
+        font-size: 1.00rem !important;
+        line-height: 1.72 !important;
+        margin: 0.25rem 0 0.55rem !important;
+    }
+    .simulator-intro p strong {
+        color: #FFFFFF !important;
+        font-size: 1.05rem !important;
+    }
+    .diagnostic-card p,
+    .model-note-card p {
+        font-size: 0.91rem !important;
+        line-height: 1.72 !important;
+        margin: 0.45rem 0 0.65rem !important;
+    }
+    .diagnostic-card h4,
+    .model-note-card h4 {
+        font-size: 1.08rem !important;
+        color: #FFC266 !important;
+    }
+    @media (max-width: 900px) {
+        [data-testid="stRadio"] [role="radiogroup"] {
+            justify-content: flex-start !important;
+        }
+        [data-testid="stRadio"] [role="radio"] {
+            min-height: 2.85rem !important;
+            padding: 0.65rem 0.85rem !important;
+            font-size: 0.9rem !important;
+        }
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1814,6 +1869,222 @@ def is_parameter_anomaly(data: pd.Series, parameter: str) -> pd.Series:
     return values >= TEMPERATURE_CRITICAL_C
 
 
+
+def assess_parameter_limits(current: float, voltage: float, temperature: float) -> list[dict[str, str]]:
+    """Сопоставляет значения с условными порогами интерфейса и возвращает точные причины."""
+    assessments: list[dict[str, str]] = []
+
+    if current > CURRENT_CRITICAL_A:
+        current_status = "КРИТИЧЕСКОЕ"
+        current_limit = f"выше {CURRENT_CRITICAL_A:.0f} А"
+        current_note = "Ток выше условной критической границы; возможна перегрузка линии или подключённого оборудования."
+    elif current > CURRENT_WARNING_A:
+        current_status = "ПРЕДУПРЕЖДЕНИЕ"
+        current_limit = f"выше нормального диапазона {CURRENT_WARNING_A:.0f} А"
+        current_note = "Повышенная нагрузка может увеличивать нагрев проводников и контактных соединений при длительной работе."
+    else:
+        current_status = "В НОРМЕ"
+        current_limit = f"ориентир до {CURRENT_WARNING_A:.0f} А"
+        current_note = "Ток не вышел за условный рабочий диапазон этого прототипа."
+    assessments.append({
+        "Параметр": "Ток",
+        "Значение": f"{current:.1f} А",
+        "Статус": current_status,
+        "Порог интерфейса": current_limit,
+        "Пояснение": current_note,
+    })
+
+    if voltage < 355 or voltage > 405:
+        voltage_status = "КРИТИЧЕСКОЕ"
+        voltage_limit = "ниже 355 В или выше 405 В"
+        voltage_note = "Существенное отклонение напряжения; возможны нарушения режима работы электроприводов и другого оборудования."
+    elif voltage < VOLTAGE_LOW_V or voltage > VOLTAGE_HIGH_V:
+        voltage_status = "ПРЕДУПРЕЖДЕНИЕ"
+        voltage_limit = f"вне диапазона {VOLTAGE_LOW_V:.0f}–{VOLTAGE_HIGH_V:.0f} В"
+        voltage_note = "Отклонение напряжения требует проверки источника питания, нагрузки и качества соединений."
+    else:
+        voltage_status = "В НОРМЕ"
+        voltage_limit = f"ориентир {VOLTAGE_LOW_V:.0f}–{VOLTAGE_HIGH_V:.0f} В"
+        voltage_note = "Напряжение находится в условном рабочем диапазоне этого прототипа."
+    assessments.append({
+        "Параметр": "Напряжение",
+        "Значение": f"{voltage:.1f} В",
+        "Статус": voltage_status,
+        "Порог интерфейса": voltage_limit,
+        "Пояснение": voltage_note,
+    })
+
+    if temperature >= TEMPERATURE_CRITICAL_C:
+        temperature_status = "КРИТИЧЕСКОЕ"
+        temperature_limit = f"{TEMPERATURE_CRITICAL_C:.0f} °C и выше"
+        temperature_note = "Высокая температура указывает на выраженный нагрев; возможны ускоренное старение изоляции и повреждение соединений."
+    elif temperature > TEMPERATURE_WARNING_C:
+        temperature_status = "ПРЕДУПРЕЖДЕНИЕ"
+        temperature_limit = f"выше {TEMPERATURE_WARNING_C:.0f} °C"
+        temperature_note = "Наблюдается повышенная температура; возможные причины — нагрузка, охлаждение или локальный плохой контакт."
+    else:
+        temperature_status = "В НОРМЕ"
+        temperature_limit = f"ориентир до {TEMPERATURE_WARNING_C:.0f} °C"
+        temperature_note = "Температура не вышла за условный рабочий диапазон этого прототипа."
+    assessments.append({
+        "Параметр": "Температура",
+        "Значение": f"{temperature:.1f} °C",
+        "Статус": temperature_status,
+        "Порог интерфейса": temperature_limit,
+        "Пояснение": temperature_note,
+    })
+    return assessments
+
+
+def explain_parameter_combination(
+    current: float,
+    voltage: float,
+    temperature: float,
+    anomaly_detected: bool = False,
+) -> dict[str, str]:
+    """Объясняет все отклонения и их сочетание, не выдавая гипотезу за диагноз."""
+    current_high = current > CURRENT_WARNING_A
+    current_critical = current > CURRENT_CRITICAL_A
+    voltage_low = voltage < VOLTAGE_LOW_V
+    voltage_high = voltage > VOLTAGE_HIGH_V
+    voltage_critical = voltage < 355 or voltage > 405
+    temperature_high = temperature > TEMPERATURE_WARNING_C
+    temperature_critical = temperature >= TEMPERATURE_CRITICAL_C
+
+    factors: list[str] = []
+    consequences: list[str] = []
+    names: list[str] = []
+
+    if current_high:
+        names.append("ток")
+        if current_critical:
+            factors.append(
+                f"Ток {current:.1f} А выше критической условной границы {CURRENT_CRITICAL_A:.0f} А. "
+                "Это совместимо с перегрузкой линии или подключённого потребителя, но причина по одному значению не устанавливается."
+            )
+        else:
+            factors.append(
+                f"Ток {current:.1f} А превышает предупредительный ориентир {CURRENT_WARNING_A:.0f} А. "
+                "При длительной повышенной нагрузке увеличивается нагрев проводников и контактов."
+            )
+        consequences.append(
+            "Потери в проводниках растут с квадратом тока при прочих равных условиях; длительный перегрев может ускорять старение изоляции и повреждение соединений."
+        )
+
+    if voltage_low or voltage_high:
+        names.append("напряжение")
+        if voltage_critical:
+            factors.append(
+                f"Напряжение {voltage:.1f} В находится за критической демонстрационной границей 355–405 В. "
+                "Возможны проблема со стороны сети, режим нагрузки, регулирование трансформатора или дефект соединения; нужны дополнительные измерения."
+            )
+        elif voltage_low:
+            factors.append(
+                f"Напряжение {voltage:.1f} В ниже ориентировочного диапазона {VOLTAGE_LOW_V:.0f}–{VOLTAGE_HIGH_V:.0f} В. "
+                "Нужно проверить питание и нагрузку; для электроприводов пониженное напряжение может ухудшать режим работы."
+            )
+        else:
+            factors.append(
+                f"Напряжение {voltage:.1f} В выше ориентировочного диапазона {VOLTAGE_LOW_V:.0f}–{VOLTAGE_HIGH_V:.0f} В. "
+                "Повышенное напряжение может создавать дополнительную электрическую нагрузку на изоляцию и подключённые устройства."
+            )
+        consequences.append(
+            "Отклонение напряжения может вызывать сбои или перегрузку отдельных потребителей; само по себе оно не доказывает повреждение кабеля."
+        )
+
+    if temperature_high:
+        names.append("температура")
+        if temperature_critical:
+            factors.append(
+                f"Температура {temperature:.1f} °C достигла или превысила условную критическую границу {TEMPERATURE_CRITICAL_C:.0f} °C. "
+                "Возможные причины — перегрузка, недостаточное охлаждение, плохой контакт или высокая температура окружающей среды."
+            )
+        else:
+            factors.append(
+                f"Температура {temperature:.1f} °C выше предупредительного ориентира {TEMPERATURE_WARNING_C:.0f} °C. "
+                "Стоит проверить нагрузку, охлаждение и контактные соединения."
+            )
+        consequences.append(
+            "Если высокая температура сохраняется, изоляционные материалы могут быстрее стареть, а контактные соединения — терять надёжность. При развитии дефекта возможны пробой изоляции и короткое замыкание."
+        )
+
+    if not factors:
+        if anomaly_detected:
+            return {
+                "title": "Нетипичное сочетание параметров без превышения заданных порогов",
+                "mechanism": "Isolation Forest отметил совместную комбинацию тока, напряжения и температуры как статистически необычную относительно синтетического нормального профиля. Ни один отдельный параметр при этом не обязан выходить за свой порог.",
+                "consequences": "Это повод проверить динамику, историю и дополнительные датчики, но модель не определяет конкретный дефект, его место или тип аварии.",
+                "fire": "По статистической аномалии нельзя заключить, что возникнет пожар. Для оценки такого риска нужны локальные температурные измерения, параметры кабеля и соединений, данные защит и осмотр оборудования.",
+            }
+        return {
+            "title": "Выраженных пороговых отклонений не обнаружено",
+            "mechanism": "Ток, напряжение и температура находятся внутри демонстрационных диапазонов. Isolation Forest также не отметил текущее сочетание как статистически нетипичное.",
+            "consequences": "По этим синтетическим значениям нет основания заявлять о конкретном аварийном сценарии. Скрытые дефекты и локальный нагрев, не отражённые тремя измерениями, такая проверка не исключает.",
+            "fire": "Модель не обнаруживает пожар и не рассчитывает время до него. Для оценки пожарного риска нужны специальные датчики, осмотр, параметры оборудования и данные защит.",
+        }
+
+    if current_high and temperature_high:
+        factors.append(
+            "Совместный рост тока и температуры усиливает подозрение на тепловую перегрузку или локальный нагрев, однако не позволяет отличить перегрузку от плохого контакта либо нарушения охлаждения."
+        )
+    if current_high and voltage_low:
+        factors.append(
+            "Одновременный повышенный ток и пониженное напряжение может соответствовать тяжёлому режиму нагрузки или проблеме в цепи питания; конкретную причину нужно проверять отдельно."
+        )
+    if temperature_high and (voltage_low or voltage_high):
+        factors.append(
+            "Одновременное тепловое и напряженческое отклонения указывают на сочетание электрического и теплового стресса, но не устанавливают место повреждения."
+        )
+
+    if len(names) == 1:
+        title = f"Отклонение параметра: {names[0]}"
+    elif len(names) == 2:
+        title = f"Комбинированное отклонение: {names[0]} и {names[1]}"
+    else:
+        title = "Комбинированное отклонение: ток, напряжение и температура"
+
+    if current_high and temperature_high:
+        fire_text = (
+            "Сочетание повышенного тока и нагрева требует особого внимания: при повреждении изоляции и отсутствии своевременного отключения возможны короткое замыкание или дуговой процесс, которые при дополнительных условиях могут привести к возгоранию. "
+            "Однако модель не рассчитывает вероятность пожара и не определяет время до него."
+        )
+    elif temperature_high:
+        fire_text = (
+            "Повышенная температура может быть одним из факторов риска при повреждении изоляции, но это не означает, что пожар произойдёт. "
+            "Нужны локализация нагрева, состояние материалов и соединений, а также сведения о защитных аппаратах."
+        )
+    else:
+        fire_text = (
+            "По текущему сочетанию нельзя достоверно утверждать, что возникнет пожар. Для такой оценки нужны локальные температурные датчики, данные о сечении и состоянии кабеля, контактах, защитах и условиях прокладки."
+        )
+
+    return {
+        "title": title,
+        "mechanism": " ".join(factors),
+        "consequences": " ".join(dict.fromkeys(consequences)),
+        "fire": fire_text,
+    }
+
+
+def forecast_threshold_crossings(forecast: pd.DataFrame) -> list[str]:
+    """Ищет первую прогнозную точку пересечения демонстрационных критических порогов."""
+    checks = [
+        ("Ток", lambda values: values > CURRENT_CRITICAL_A, f"Ток выше {CURRENT_CRITICAL_A:.0f} А"),
+        ("Напряжение", lambda values: (values < 355) | (values > 405), "Напряжение вне диапазона 355–405 В"),
+        ("Температура", lambda values: values >= TEMPERATURE_CRITICAL_C, f"Температура {TEMPERATURE_CRITICAL_C:.0f} °C и выше"),
+    ]
+    crossings: list[str] = []
+    for column, predicate, label in checks:
+        mask = predicate(forecast[column].to_numpy(dtype=float))
+        if bool(np.any(mask)):
+            first_index = int(np.flatnonzero(mask)[0])
+            minute = int(forecast.iloc[first_index]["Через, мин"])
+            value = float(forecast.iloc[first_index][column])
+            unit = "А" if column == "Ток" else ("В" if column == "Напряжение" else "°C")
+            crossings.append(f"{label}: через {minute} мин модельная оценка составляет {value:.1f} {unit}.")
+    return crossings
+
+
 initialize_session_state()
 
 
@@ -1877,12 +2148,11 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
     )
     add_reference_zones(fig, parameter)
     fig.update_layout(
-        title={"text": meta["description"], "x": 0.035, "xanchor": "left", "font": {"size": 14, "color": "#F8FAFC"}},
-        height=355,
-        margin={"l": 16, "r": 13, "t": 53, "b": 45},
+        height=485,
+        margin={"l": 42, "r": 28, "t": 28, "b": 58},
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(5,10,20,0.62)",
-        font={"family": "Montserrat, sans-serif", "color": "#CBD5E1", "size": 10},
+        font={"family": "Montserrat, sans-serif", "color": "#CBD5E1", "size": 12},
         hovermode="x unified",
         showlegend=False,
     )
@@ -1892,7 +2162,7 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         linecolor="rgba(148,163,184,0.28)",
-        tickfont={"color": "#A5B4FC", "size": 9},
+        tickfont={"color": "#A5B4FC", "size": 11},
     )
     fig.update_yaxes(
         title=f"{parameter}, {meta['unit']}",
@@ -1900,7 +2170,7 @@ def make_overview_chart(data: pd.DataFrame, parameter: str) -> go.Figure:
         showgrid=True,
         gridcolor="rgba(148,163,184,0.13)",
         linecolor="rgba(148,163,184,0.28)",
-        tickfont={"color": "#CBD5E1", "size": 9},
+        tickfont={"color": "#CBD5E1", "size": 11},
     )
     return fig
 
@@ -2087,26 +2357,6 @@ NON_FUNCTIONAL_REQUIREMENTS = [
 # 8. ДИАЛОГОВЫЕ ОКНА
 # =============================================================================
 
-@st.dialog("Меню платформы", width="medium")
-def show_menu_dialog() -> None:
-    st.markdown(
-        """
-        <div class="reference-section">
-            <h4>Разделы платформы</h4>
-            <p><strong>Мониторинг</strong> — текущие измерения тока, напряжения и температуры, графики и анализ аномалий.</p>
-            <p><strong>Симулятор</strong> — проверка выбранных параметров с помощью демонстрационной модели ИИ.</p>
-            <p><strong>Архив и обслуживание</strong> — история измерений, ремонтных работ, оборудования и событий.</p>
-            <p><strong>Документация</strong> — системные требования, роли пользователей, термины и правила платформы.</p>
-        </div>
-        <div class="reference-section">
-            <h4>Логика архитектуры</h4>
-            <p>Сбор данных IoT → передача данных Pipeline → обработка AI Core → интерфейс диспетчера UI.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
 @st.dialog("О команде", width=540)
 def show_author_dialog() -> None:
     st.html(
@@ -2273,22 +2523,12 @@ def navigate_to_archive_history() -> None:
     st.session_state.expanded_parameter = None
 
 
-nav_left, nav_center, nav_right = st.columns([1.25, 5.5, 1.4], vertical_alignment="center")
-with nav_left:
-    if st.button("☰  Меню", key="open_main_menu", width="stretch"):
-        show_menu_dialog()
-with nav_center:
-    st.markdown(f'<div class="hero-title">{APP_TITLE}</div>', unsafe_allow_html=True)
-    st.markdown('<div class="hero-subtitle">Интеллектуальная система контроля технического состояния</div>', unsafe_allow_html=True)
-with nav_right:
-    if st.button("♙  О команде", key="open_author_info", width="stretch"):
-        show_author_dialog()
-
+st.markdown(f'<div class="hero-title">{APP_TITLE}</div>', unsafe_allow_html=True)
+st.markdown('<div class="hero-subtitle">Интеллектуальная система контроля технического состояния</div>', unsafe_allow_html=True)
 st.markdown(
-    '<div style="text-align:center;margin:-0.1rem 0 1.0rem;"><span class="status-pill"><span class="status-dot"></span> ДЕМОНСТРАЦИОННАЯ СРЕДА · ДАННЫЕ СИМУЛИРУЮТСЯ</span></div>',
+    '<div style="text-align:center;margin:0.25rem 0 1.15rem;"><span class="status-pill"><span class="status-dot"></span> ДЕМОНСТРАЦИОННАЯ СРЕДА · ДАННЫЕ СИМУЛИРУЮТСЯ</span></div>',
     unsafe_allow_html=True,
 )
-
 
 main_page = st.radio(
     "Основные разделы",
@@ -2370,6 +2610,11 @@ if main_page == "Мониторинг":
     monitoring_data = get_monitoring_data()
     ai_class, ai_score = classify_last_point(monitoring_data)
     latest = monitoring_data.iloc[-1]
+    latest_assessment = assess_parameter_limits(
+        float(latest["Ток"]), float(latest["Напряжение"]), float(latest["Температура"])
+    )
+    latest_exceeded = [item for item in latest_assessment if item["Статус"] != "В НОРМЕ"]
+    latest_critical = [item for item in latest_assessment if item["Статус"] == "КРИТИЧЕСКОЕ"]
 
     metric_cols = st.columns(4, gap="medium")
     metric_cols[0].metric("Ток нагрузки", f"{latest['Ток']:.1f} А", "аварийный сценарий" if st.session_state.emergency else "текущий профиль", delta_color="off")
@@ -2381,39 +2626,45 @@ if main_page == "Мониторинг":
     expanded_parameter = st.session_state.expanded_parameter
 
     if expanded_parameter is None:
-        chart_cols = st.columns(3, gap="medium")
-        for column, parameter in zip(chart_cols, PARAMETERS.keys()):
-            with column:
-                chart_event = st.plotly_chart(
-                    make_overview_chart(monitoring_data, parameter),
-                    width="stretch",
-                    config={"displayModeBar": False, "scrollZoom": False},
-                    key=f"overview_chart_{parameter}_{st.session_state.chart_reset_token}",
-                    on_select="rerun",
-                    selection_mode="points",
+        for parameter in PARAMETERS.keys():
+            graph_title_col, graph_action_col = st.columns([6.5, 1.2], vertical_alignment="center")
+            with graph_title_col:
+                st.markdown(
+                    f'<div class="graph-section-title">{html.escape(PARAMETERS[parameter]["description"])} · {PARAMETERS[parameter]["symbol"]}</div>',
+                    unsafe_allow_html=True,
                 )
-                try:
-                    selected_points = chart_event.selection.point_indices
-                except (AttributeError, TypeError):
-                    selected_points = []
-                ignore_selection = st.session_state.ignore_next_chart_selection == parameter
-                if ignore_selection:
-                    st.session_state.ignore_next_chart_selection = None
-                elif selected_points:
-                    st.session_state.expanded_parameter = parameter
-                    st.session_state.detail_parameter_choice = parameter
-                    st.session_state.detail_parameter_selectbox = parameter
-                    st.rerun()
-                st.caption("Нажмите на точку графика или кнопку ниже, чтобы открыть подробный анализ.")
+            with graph_action_col:
                 if st.button(
-                    f"Подробнее и история · {PARAMETERS[parameter]['symbol']}",
+                    "Подробнее · история",
                     key=f"open_detail_{parameter}",
                     width="stretch",
+                    help="Открыть подробную историю, статистику и список отклонений этого параметра.",
                 ):
                     st.session_state.expanded_parameter = parameter
                     st.session_state.detail_parameter_choice = parameter
                     st.session_state.detail_parameter_selectbox = parameter
                     st.rerun()
+
+            chart_event = st.plotly_chart(
+                make_overview_chart(monitoring_data, parameter),
+                width="stretch",
+                config={"displayModeBar": False, "scrollZoom": False},
+                key=f"overview_chart_{parameter}_{st.session_state.chart_reset_token}",
+                on_select="rerun",
+                selection_mode="points",
+            )
+            try:
+                selected_points = chart_event.selection.point_indices
+            except (AttributeError, TypeError):
+                selected_points = []
+            ignore_selection = st.session_state.ignore_next_chart_selection == parameter
+            if ignore_selection:
+                st.session_state.ignore_next_chart_selection = None
+            elif selected_points:
+                st.session_state.expanded_parameter = parameter
+                st.session_state.detail_parameter_choice = parameter
+                st.session_state.detail_parameter_selectbox = parameter
+                st.rerun()
     else:
         st.markdown(
             f'<div class="section-heading">Подробный анализ параметра · {html.escape(st.session_state.expanded_parameter)}</div>',
@@ -2512,30 +2763,30 @@ if main_page == "Мониторинг":
     status_col, action_col = st.columns([1.12, 1.0], gap="large")
     with status_col:
         st.markdown('<div class="section-heading">Статус ИИ-анализа</div>', unsafe_allow_html=True)
-        if st.session_state.emergency:
-            st.markdown(
-                """
-                <div class="emergency-alert">
-                    <strong>КРИТИЧЕСКАЯ СИТУАЦИЯ · АВАРИЙНЫЙ СЦЕНАРИЙ</strong>
-                    <p>Смоделированы повышенные значения тока и температуры. Требуется внимание диспетчера.</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                """
-                <div class="glass-card">
-                    <h4>Выявленное отклонение</h4>
-                    <p>Последние десять точек телеметрии содержат искусственно заданный рост тока и температуры.</p>
-                    <p><strong>Рекомендуемая логика концепции:</strong> уведомить диспетчера, проверить состояние контактов и изоляции, сформировать задачу для инженерной службы.</p>
-                    <p style="color:#FCA5A5;">Это учебный сценарий, а не реальная оценка вероятности аварии или взрыва.</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+        if st.session_state.emergency or latest_exceeded:
+            if latest_critical or st.session_state.emergency:
+                st.markdown(
+                    """
+                    <div class="emergency-alert">
+                        <strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ В ТЕКУЩИХ ПОКАЗАНИЯХ</strong>
+                        <p>Ниже перечислены конкретные параметры, значения и пороги.</p>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.warning("Есть предупредительные отклонения. Конкретные значения и границы указаны ниже.")
+            if latest_exceeded:
+                for item in latest_exceeded:
+                    st.markdown(
+                        f"**{item['Параметр']} — {item['Статус']}: {item['Значение']}** — порог: {item['Порог интерфейса']}. {item['Пояснение']}"
+                    )
+            else:
+                st.caption("Сценарий аварии включён вручную, но крайняя точка не вышла за перечисленные пороги.")
+            st.caption("Данные синтетические; это не срабатывание промышленной защиты и не подтверждённый диагноз.")
         elif ai_class == "аномалия":
-            st.warning("ИИ-модель отметила последнее сочетание параметров как статистически нетипичное. Требуется дополнительная проверка.")
-            st.caption("IsolationForest сравнивает измерение с синтетическим условно-нормальным профилем.")
+            st.warning("ИИ-модель отметила последнее сочетание параметров как статистически нетипичное, хотя отдельные пороги могут не быть превышены.")
+            st.caption("IsolationForest сравнивает совместное значение тока, напряжения и температуры с синтетическим условно-нормальным профилем.")
         else:
             st.success("Показатели находятся в пределах текущего демонстрационного профиля.")
             st.caption("Последняя точка не классифицирована IsolationForest как аномальная.")
@@ -2596,7 +2847,7 @@ if main_page == "Мониторинг":
 if main_page == "Симулятор":
     st.markdown('<div class="section-heading">Проверка параметров и прогноз на 30 минут</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="glass-card"><p>Задайте текущие значения тока, напряжения и температуры, а также характер изменения показателей за последние 12 минут. Обученная модель Random Forest рассчитает прогноз на 30 минут вперед с шагом 5 минут. Все сценарии и измерения в этой учебной версии синтетические; прогноз не является заключением о безопасности реальной подстанции.</p></div>',
+        '<div class="glass-card simulator-intro"><p><strong>Измените значения тока, напряжения и температуры.</strong> Выберите, как эти показатели менялись в последние 12 минут, затем запустите анализ. Модель Random Forest оценит совместную динамику всех трёх параметров и построит прогноз на 30 минут вперёд с шагом 5 минут.</p><p>Все показания и сценарии здесь учебные и синтетические. Результат показывает возможное развитие заданного сценария, а не подтверждённое состояние реальной подстанции.</p></div>',
         unsafe_allow_html=True,
     )
 
@@ -2626,33 +2877,44 @@ if main_page == "Симулятор":
         sample = pd.DataFrame([{"Ток": float(simulator_current), "Напряжение": float(simulator_voltage), "Температура": float(simulator_temperature)}])
         prediction = int(model.predict(sample)[0])
         score = float(model.decision_function(sample)[0])
-        critical = (
-            simulator_current > CURRENT_CRITICAL_A
-            or simulator_temperature >= TEMPERATURE_CRITICAL_C
-            or simulator_voltage < 355
-            or simulator_voltage > 405
-        )
-        warning = (
-            simulator_current > CURRENT_WARNING_A
-            or simulator_temperature > TEMPERATURE_WARNING_C
-            or simulator_voltage < VOLTAGE_LOW_V
-            or simulator_voltage > VOLTAGE_HIGH_V
-        )
+        assessment = assess_parameter_limits(simulator_current, simulator_voltage, simulator_temperature)
+        critical = any(item["Статус"] == "КРИТИЧЕСКОЕ" for item in assessment)
+        warning = any(item["Статус"] == "ПРЕДУПРЕЖДЕНИЕ" for item in assessment)
         forecast, forecast_metrics = predict_future(history)
         st.session_state.simulator_result = {
             "critical": critical, "warning": warning, "prediction": prediction, "score": score,
             "current": simulator_current, "voltage": simulator_voltage, "temperature": simulator_temperature,
             "scenario": scenario, "history": history, "forecast": forecast, "forecast_metrics": forecast_metrics,
+            "assessment": assessment,
         }
 
     if st.session_state.simulator_result is not None:
         result = st.session_state.simulator_result
+        assessment = result.get("assessment") or assess_parameter_limits(
+            result["current"], result["voltage"], result["temperature"]
+        )
+        exceeded = [item for item in assessment if item["Статус"] != "В НОРМЕ"]
         if result["critical"]:
-            st.markdown("<div class='emergency-alert'><strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ В ТЕКУЩИХ ПОКАЗАНИЯХ</strong><p>Один или несколько параметров вышли за демонстрационные критические пороги. Это условная оценка, а не срабатывание промышленной защиты.</p></div>", unsafe_allow_html=True)
+            st.markdown(
+                "<div class='emergency-alert'><strong>КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ В ТЕКУЩИХ ПОКАЗАНИЯХ</strong>"
+                "<p>Критические параметры перечислены ниже с фактическими значениями и порогами. Это учебная оценка, а не сигнал промышленной защиты.</p></div>",
+                unsafe_allow_html=True,
+            )
         elif result["warning"] or result["prediction"] == -1:
-            st.warning("В текущих показаниях или их сочетании обнаружены признаки отклонения от условного рабочего профиля.")
+            st.warning("Обнаружены отклонения от демонстрационного профиля. Ниже указано, какие именно параметры требуют внимания.")
         else:
-            st.success("Текущие показания находятся в пределах демонстрационного профиля. Это не гарантирует отсутствие неисправности.")
+            st.success("Текущие значения находятся в пределах демонстрационных порогов. Это не исключает скрытые или локальные дефекты.")
+
+        if exceeded:
+            for item in exceeded:
+                st.markdown(
+                    f"**{item['Параметр']} — {item['Статус']}: {item['Значение']}** — порог: {item['Порог интерфейса']}. {item['Пояснение']}"
+                )
+        else:
+            st.caption("Ток, напряжение и температура не вышли за условные пороги предупреждения.")
+
+        with st.expander("Проверка всех трёх параметров", expanded=False):
+            st.dataframe(pd.DataFrame(assessment), hide_index=True, width="stretch")
 
         result_cols = st.columns(4)
         result_cols[0].metric("Ток сейчас", f"{result['current']} А")
@@ -2661,6 +2923,7 @@ if main_page == "Симулятор":
         result_cols[3].metric("Isolation Forest", "Аномалия" if result["prediction"] == -1 else "Норма", f"score {result['score']:.4f}")
 
         forecast = result["forecast"]
+        metrics = result["forecast_metrics"]
         st.markdown('<div class="section-heading">Прогноз изменения параметров</div>', unsafe_allow_html=True)
         st.caption(f"Смоделированная предыстория: {result['scenario']}. Прогнозные точки рассчитаны на 5, 10, 15, 20, 25 и 30 минут вперед.")
         chart = go.Figure()
@@ -2688,45 +2951,35 @@ if main_page == "Симулятор":
         display_forecast.columns = ["Через, мин", "Ток, А", "Напряжение, В", "Температура, °C"]
         st.dataframe(display_forecast.round(2), hide_index=True, width="stretch")
 
-        first = forecast.iloc[0]
-        last = forecast.iloc[-1]
-        delta_current = float(last["Ток"] - first["Ток"])
-        delta_voltage = float(last["Напряжение"] - first["Напряжение"])
-        delta_temperature = float(last["Температура"] - first["Температура"])
-        metrics = result["forecast_metrics"]
-        st.markdown("#### Краткое техническое заключение")
-        comments = []
-        if delta_current > 3:
-            comments.append(f"Ток по прогнозу продолжает расти: к концу горизонта он увеличивается примерно на {delta_current:.1f} А относительно первой прогнозной точки. Это может означать усиление нагрузки.")
-        elif delta_current < -3:
-            comments.append(f"Прогноз показывает снижение тока примерно на {abs(delta_current):.1f} А между первой и последней прогнозными точками.")
-        else:
-            comments.append("Существенного изменения тока на выбранном горизонте модель не ожидает.")
-        if delta_temperature > 4:
-            comments.append(f"Температура продолжает повышаться (примерно на {delta_temperature:.1f} °C между первой и последней прогнозными точками). При сохранении такого режима стоит проверить нагрузку, охлаждение и контактные соединения.")
-        elif delta_temperature < -4:
-            comments.append(f"Ожидается снижение температуры примерно на {abs(delta_temperature):.1f} °C к концу горизонта.")
-        else:
-            comments.append("Выраженного дальнейшего роста температуры модель не показывает.")
-        if abs(delta_voltage) > 4:
-            direction = "повышение" if delta_voltage > 0 else "снижение"
-            comments.append(f"Напряжение имеет тенденцию к {direction} (изменение около {abs(delta_voltage):.1f} В). Следует оценить устойчивость питания и нагрузку.")
-        else:
-            comments.append("Напряжение по прогнозу меняется незначительно.")
-        for comment in comments:
-            st.markdown(f"- {comment}")
+        diagnosis = explain_parameter_combination(
+            result["current"], result["voltage"], result["temperature"],
+            anomaly_detected=(result["prediction"] == -1),
+        )
+        st.markdown('<div class="section-heading">Анализ сочетания параметров: возможный сценарий</div>', unsafe_allow_html=True)
+        st.markdown(
+            f"""<div class="glass-card diagnostic-card">
+                <h4>{html.escape(diagnosis['title'])}</h4>
+                <p><strong>Почему сформирована такая оценка:</strong> {html.escape(diagnosis['mechanism'])}</p>
+                <p><strong>Что может происходить с оборудованием:</strong> {html.escape(diagnosis['consequences'])}</p>
+                <p><strong>Риск повреждения проводки и возгорания:</strong> {html.escape(diagnosis['fire'])}</p>
+                <p><strong>Временной фактор:</strong> модель не рассчитывает время до повреждения. Нагрев и деградация зависят от продолжительности режима, типа и сечения кабеля, качества контактов, охлаждения и настроек защит. Нельзя достоверно назвать минуты или часы до аварии по трём параметрам.</p>
+            </div>""",
+            unsafe_allow_html=True,
+        )
 
-        forecast_flags = []
-        if (forecast["Ток"] > CURRENT_CRITICAL_A).any():
-            forecast_flags.append("прогнозируемый ток превышает условную критическую границу")
-        if (forecast["Температура"] >= TEMPERATURE_CRITICAL_C).any():
-            forecast_flags.append("прогнозируемая температура достигает условной критической границы")
-        if ((forecast["Напряжение"] < 355) | (forecast["Напряжение"] > 405)).any():
-            forecast_flags.append("прогнозируемое напряжение выходит за условные критические границы")
-        if forecast_flags:
-            st.warning("В прогнозе есть критические отклонения: " + "; ".join(forecast_flags) + ". Это основание для проверки сценария, а не подтверждение будущей аварии.")
+        st.markdown("#### Что показывает прогноз на ближайшие 30 минут")
+        crossings = forecast_threshold_crossings(forecast)
+        if crossings:
+            st.warning(
+                "Модельный прогноз пересекает следующие условные критические пороги: "
+                + " ".join(crossings)
+                + " Это время пересечения порога в синтетическом сценарии, а не время до реальной аварии."
+            )
         else:
-            st.info("На выбранном горизонте модель не вывела значения за условные критические границы. Это не является гарантией безопасной работы.")
+            st.info(
+                "В шести прогнозных точках модель не вывела ток, напряжение или температуру за условные критические пороги. "
+                "Это не является гарантией безопасной работы и не исключает иных неисправностей."
+            )
 
         st.caption(
             "Контроль качества модели на отложенных синтетических эпизодах: "
@@ -2739,11 +2992,11 @@ if main_page == "Симулятор":
 
     st.markdown(
         """
-        <div class="glass-card">
-            <h4>Как формируется прогноз</h4>
-            <p>Random Forest обучается на синтетических временных последовательностях. Для каждого примера используются последние 12 измерений тока, напряжения и температуры, их средние значения, разброс и скорость изменения. Модель напрямую прогнозирует шесть будущих точек: через 5, 10, 15, 20, 25 и 30 минут.</p>
-            <p>Для оценки качества целые временные сценарии заранее отделяются от обучающих. Поэтому соседние окна одной и той же последовательности не попадают одновременно в обучение и тестирование. Приведенные ошибки отражают только качество на созданных учебных сценариях.</p>
-            <p><strong>Ограничение:</strong> это исследовательский прототип. Он не подключен к датчикам и не предсказывает точное время аварии. Для практического применения нужны реальные размеченные ряды, проверка на конкретном оборудовании и согласованные эксплуатационные пороги.</p>
+        <div class="glass-card model-note-card">
+            <h4>Как работает интеллектуальный анализ</h4>
+            <p><strong>Все три значения рассматриваются вместе.</strong> Ток, напряжение и температура поступают в Isolation Forest для поиска статистически необычной комбинации, а последовательность последних 12 условных измерений — в Random Forest для прогноза каждого параметра через 5, 10, 15, 20, 25 и 30 минут.</p>
+            <p>Пояснение возможного сценария формируется по тому, какие параметры вышли за пороги и как они сочетаются. Это аналитическая интерпретация, а не генеративная LLM и не подтверждённый диагноз конкретного дефекта.</p>
+            <p><strong>Ограничение:</strong> обучающие ряды и история в текущем симуляторе синтетические. Модель не подключена к реальным датчикам, не определяет место повреждения, не предсказывает пожар или точное время до аварии. Для практического применения нужны реальные телеметрические ряды, паспортные параметры оборудования, данные защит и инженерная валидация.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -3002,15 +3255,13 @@ if main_page == "Документация":
 # =============================================================================
 
 st.markdown("---")
-st.markdown(
-    '<div style="text-align:center;color:#64748B;font-size:0.72rem;letter-spacing:0.04em;">'
-    'ПОДСТАНЦИЯ АПК · DEMO BUILD<br>'
-    '<span style="display:inline-block;margin-top:0.45rem;">'
-    'Болтикова Софья Александровна '
-    '<span style="color:#A855F7;">●</span> '
-    'Комарова Виктория Валерьевна '
-    '<span style="color:#A855F7;">●</span> '
-    'Костюкевич Никита Сергеевич'
-    '</span></div>',
-    unsafe_allow_html=True,
-)
+footer_left, footer_right = st.columns([3, 1], vertical_alignment="center")
+with footer_left:
+    st.markdown(
+        '<div style="text-align:left;color:#64748B;font-size:0.74rem;letter-spacing:0.04em;">'
+        'ПОДСТАНЦИЯ АПК · DEMO BUILD</div>',
+        unsafe_allow_html=True,
+    )
+with footer_right:
+    if st.button("О команде", key="open_author_info_footer", width="stretch"):
+        show_author_dialog()
